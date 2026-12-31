@@ -369,6 +369,10 @@ pub struct MixerConfig {
     #[serde(default)] pub active_profile_name: String,
     #[serde(default = "default_1")] pub monitor_mix_id: i32,
     #[serde(default)] pub monitor_device_id: String,
+    /// User's explicitly chosen monitor output device. Preserved across temporary disconnects
+    /// (e.g. Bluetooth headphones powered off at PC boot) so BSS automatically switches back
+    /// the instant the headphones reconnect instead of staying stuck on a silent HDMI monitor!
+    #[serde(default)] pub preferred_monitor_device_id: String,
     #[serde(default = "default_f1")] pub monitor_volume: f32,
     #[serde(default)] pub monitor_muted: bool,
     #[serde(default = "default_10")] pub next_channel_id: i32,
@@ -669,7 +673,8 @@ pub fn create_default_config(devices: &[AudioDeviceInfo]) -> MixerConfig {
         version: 1,
         active_profile_name: "Default".into(),
         monitor_mix_id: 1,
-        monitor_device_id: default_render,
+        monitor_device_id: default_render.clone(),
+        preferred_monitor_device_id: default_render,
         monitor_volume: 1.0,
         monitor_muted: false,
         next_channel_id: 10,

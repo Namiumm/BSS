@@ -313,25 +313,9 @@ impl AudioController {
                 self.init_rx = None;
 
                 // Ensure monitor device, Personal Mix output, & default mic are valid on fresh PCs
-                // AND auto-heal if a saved monitor device was unplugged or changed USB ports!
-                let mut populated_fresh = false;
-                let mon_is_live = !self.config.monitor_device_id.is_empty()
-                    && self
-                        .devices
-                        .iter()
-                        .any(|d| !d.is_capture && d.id.eq_ignore_ascii_case(&self.config.monitor_device_id));
-                if !mon_is_live {
-                    if let Some(def_out_id) = self
-                        .devices
-                        .iter()
-                        .find(|d| !d.is_capture && d.is_default && !d.is_virtual && !is_bss_virtual_device(d))
-                        .or_else(|| self.devices.iter().find(|d| !d.is_capture && !d.is_virtual && !is_bss_virtual_device(d)))
-                        .map(|d| d.id.clone())
-                    {
-                        self.select_monitor_device(def_out_id);
-                        populated_fresh = true;
-                    }
-                }
+                // AND remember the user's preferred monitor device (e.g. Bluetooth headphones powered off
+                // during boot) so temporary fallback never permanently overwrites their headphones!
+                let mut populated_fresh = self.reconcile_preferred_monitor_device();
                 if let Some(def_mic) = self
                     .devices
                     .iter()
@@ -531,6 +515,7 @@ impl AudioController {
                     self.devices = devs;
                     self.virtual_pairs = detect_virtual_mic_pairs(&self.devices);
                     self.sessions = sessions;
+                    let _ = self.reconcile_preferred_monitor_device();
                     self.apply_smart_switch_if_needed();
                     self.refresh_usb_counts();
                     let auto_mute = self.config.settings.auto_mute_hardware_sidetone;
@@ -1139,9 +1124,42 @@ impl AudioController {
         self.mark_dirty();
     }
 
-    pub fn select_monitor_device(&mut self, dev_id: String) {
+    fn pick_best_fallback_output_device(&self) -> Option<String> {
+        let is_display_hdmi = |name: &str| {
+            let lo = name.to_ascii_lowercase();
+            lo.contains("nvidia high definition audio")
+                || lo.contains("amd high definition audio")
+                || lo.contains("intel(r) display audio")
+                || lo.contains("intel display audio")
+        };
+        let is_headphone_like = |name: &str| {
+            let lo = name.to_ascii_lowercase();
+            (lo.contains("headphone") || lo.contains("headset") || lo.contains("earbud") || lo.contains("airpod"))
+                && !lo.contains("hands-free")
+        };
+        self.devices
+            .iter()
+            .find(|d| !d.is_capture && d.is_default && !d.is_virtual && !is_bss_virtual_device(d))
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|d| !d.is_capture && !d.is_virtual && !is_bss_virtual_device(d) && is_headphone_like(&d.name))
+            })
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|d| !d.is_capture && !d.is_virtual && !is_bss_virtual_device(d) && !is_display_hdmi(&d.name))
+            })
+            .or_else(|| self.devices.iter().find(|d| !d.is_capture && !d.is_virtual && !is_bss_virtual_device(d)))
+            .map(|d| d.id.clone())
+    }
+
+    fn apply_monitor_device_internal(&mut self, dev_id: String, remember_as_preferred: bool) {
         let prev = self.config.monitor_device_id.clone();
         self.config.monitor_device_id = dev_id.clone();
+        if remember_as_preferred && !dev_id.is_empty() {
+            self.config.preferred_monitor_device_id = dev_id.clone();
+        }
         if let Some(personal) = self.config.mixes.iter_mut().find(|m| m.id == 1 || m.name.to_ascii_lowercase().contains("personal")) {
             if personal.output_device_ids.len() <= 1
                 && (personal.output_device_ids.is_empty() || personal.output_device_ids[0].eq_ignore_ascii_case(&prev))
@@ -1154,6 +1172,47 @@ impl AudioController {
         self.sync_monitor_to_engine();
         let auto_mute = self.config.settings.auto_mute_hardware_sidetone;
         self.refresh_monitor_sidetone_async(auto_mute);
+    }
+
+    /// Preserves the user's preferred output device across temporary disconnects (such as Bluetooth
+    /// headphones being turned off when the PC boots) and automatically restores it the instant
+    /// the device reconnects!
+    pub fn reconcile_preferred_monitor_device(&mut self) -> bool {
+        // Seed preferred_monitor_device_id from existing config on upgrade if not yet set
+        if self.config.preferred_monitor_device_id.is_empty() && !self.config.monitor_device_id.is_empty() {
+            self.config.preferred_monitor_device_id = self.config.monitor_device_id.clone();
+        }
+        let pref = self.config.preferred_monitor_device_id.clone();
+        if !pref.is_empty() {
+            let pref_live = self
+                .devices
+                .iter()
+                .any(|d| !d.is_capture && d.id.eq_ignore_ascii_case(&pref));
+            if pref_live {
+                if !self.config.monitor_device_id.eq_ignore_ascii_case(&pref) {
+                    self.apply_monitor_device_internal(pref, false);
+                    return true;
+                }
+                return false;
+            }
+        }
+        let mon_is_live = !self.config.monitor_device_id.is_empty()
+            && self
+                .devices
+                .iter()
+                .any(|d| !d.is_capture && d.id.eq_ignore_ascii_case(&self.config.monitor_device_id));
+        if !mon_is_live {
+            if let Some(fallback_id) = self.pick_best_fallback_output_device() {
+                // Temporary fallback: do NOT overwrite preferred_monitor_device_id!
+                self.apply_monitor_device_internal(fallback_id, false);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn select_monitor_device(&mut self, dev_id: String) {
+        self.apply_monitor_device_internal(dev_id, true);
     }
 
     pub fn refresh_monitor_sidetone_async(&mut self, auto_mute: bool) {
