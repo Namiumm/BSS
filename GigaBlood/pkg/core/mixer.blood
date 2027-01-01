@@ -102,10 +102,10 @@ pub struct MixerGraph {
 pub fn mixer_new(sample_rate: i32, buffer_frames: i32) -> MixerGraph {
     let sr = if sample_rate >= 8000 && sample_rate <= 384000 { sample_rate } else { 48000 }
     let bf = if buffer_frames >= 32 && buffer_frames <= 2048 { buffer_frames } else { 96 }
-    // Block-rate-normalized meter ballistics (identical 10 ms feel at 2.0 ms / 96 frames!)
+    // Block-rate-normalized broadcast PPM meter ballistics (fast attack, smooth ~16 dB/s release at any quantum!)
     let block_sec = bf.to_f64() / sr.to_f64()
-    let decay = std.f64.pow(0.85, block_sec / 0.010).to_f32()
-    let attack = (1.0 - std.f64.pow(0.15, block_sec / 0.010)).to_f32()
+    let decay = std.f64.pow(0.92, block_sec / 0.010).to_f32()
+    let attack = (1.0 - std.f64.pow(0.12, block_sec / 0.010)).to_f32()
     let cap_f = std.num.max(bf.to_u64(), 256u64)
     MixerGraph {
         sample_rate: sr,

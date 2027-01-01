@@ -1276,13 +1276,13 @@ int32_t giga_os_usb_ch_pull(int32_t ch_id, float *out_stereo, uint64_t frames) {
         if (!sl->in_use || !sl->ring || sl->id != ch_id) continue;
         uint64_t avail = giga_ring_avail_read(sl->ring);
         if (avail == 0) { sl->sink_primed = 0; sl->sink_fade_in = 1; return 0; }
-        uint64_t target = 384u; // 8 ms USB ISO cushion
+        uint64_t target = 576u; // 12 ms USB ISO jitter cushion (1 full 10ms URB + 2ms margin)
         if (!sl->sink_primed) {
             if (avail < target) return 0;
             sl->sink_primed = 1;
             sl->sink_fade_in = 1;
         }
-        if (avail > 2048u) {
+        if (avail > 2880u) {
             giga_ring_discard(sl->ring, avail - target);
         }
         uint64_t got = giga_ring_read(sl->ring, out_stereo, frames);
@@ -1296,8 +1296,14 @@ int32_t giga_os_usb_ch_pull(int32_t ch_id, float *out_stereo, uint64_t frames) {
             sl->sink_fade_in = 0;
         }
         if (got < frames) {
+            // Smooth micro-fadeout on partial read without muting for a full 12ms re-prime cycle
+            uint64_t fo = (got < 24u) ? got : 24u;
+            for (uint64_t k = 0; k < fo; k++) {
+                float g = (float)(fo - k) / (float)fo;
+                uint64_t idx = (got - fo + k) * 2u;
+                out_stereo[idx] *= g; out_stereo[idx + 1u] *= g;
+            }
             memset(out_stereo + got * 2u, 0, (frames - got) * 2u * sizeof(float));
-            sl->sink_primed = 0;
             sl->sink_fade_in = 1;
         }
         return 1;

@@ -155,6 +155,10 @@ pub struct AppState {
     pub pop_icon_applied: bool = false
     pub pop_title_pad_id: i32 = -1
     pub pop_title_cached: str = "GIGA BLOOD — Pad Adjustments"
+    pub disp_ch_vu: [f32; 32] = [0.0; 32]
+    pub disp_mix_vu: [f32; 16] = [0.0; 16]
+    pub sidebar_cpu_pct: f32 = 0.0
+    pub cpu_ui_tick: u64 = 0u64
 }
 
 priv const POLL_VU: u8 = 1u8
@@ -180,11 +184,34 @@ priv fn stamp_mix(h: u64, v: u64) -> u64 {
     (h ^ v).wrapping_mul(1099511628211u64)
 }
 
+/// Broadcast logarithmic dB VU mapping (-54 dBFS floor -> 0.0, 0 dBFS -> 1.0) so normal listening
+/// levels (-36 to -12 dBFS) fill meters smoothly and accurately instead of twitching in 0..4 px!
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn vu_db_norm(lv: f32) -> f32 {
+    if lv <= 0.0018 { return 0.0 }
+    let c = giga_core.clamp_f32(lv, 0.0018, 1.0)
+    let db = 20.0 * std.f32.log10(c)
+    giga_core.clamp_f32((db + 54.0) / 54.0, 0.0, 1.0)
+}
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn smooth_vu_step(cur: f32, target: f32) -> f32 {
+    let next = if target >= cur {
+        target
+    } else {
+        let decayed = cur * 0.86
+        if decayed > target { decayed } else { target }
+    }
+    if next < 0.008 { 0.0 } else { giga_core.clamp_f32(next, 0.0, 1.0) }
+}
+
 @inline(always)
 priv fn quant_peak(lv: f32) -> u64 {
-    if lv <= 0.003 { return 0u64 }
+    if lv <= 0.005 { return 0u64 }
     let c = giga_core.clamp_f32(lv, 0.0, 1.0)
-    (c * 120.0 + 0.5).to_u64()
+    (c * 200.0 + 0.5).to_u64()
 }
 
 // =========================================================================
@@ -1204,7 +1231,6 @@ priv fn giga_meter_slider(
     let ratio = ui.kit.slider_ratio(value, spec)
     let travel = w - thumb_sz
     let thumb_x = travel * ratio
-    let usable = if w > thumb_sz + 4.0 { w - thumb_sz } else { 4.0 }
 
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: box_h } }) { mut v =>
         let inc_msg = on_change(ui.kit.slider_step_by(value, 1, spec))
@@ -1224,7 +1250,7 @@ priv fn giga_meter_slider(
             v.decorative()
             v.row("t", ui.Box { w: .Fill, h: .Fixed { pt: track_h }, style: if muted { trk_mut_st } else { trk_live_st } }) { mut v =>
                 if vu_slot >= 0 {
-                    v.col("v", ui.Box { w: .Fixed { pt: usable }, h: .Fill, style: vu_clear_st }) { mut v =>
+                    v.col("v", ui.Box { w: .Fill, h: .Fill, style: vu_clear_st }) { mut v =>
                         let _ = v.live_box(vu_slot.to_u32())
                     }
                 }
@@ -1312,39 +1338,31 @@ priv fn compute_mixer_vu_geom(s: AppState, vw: f32, vh: f32) -> MixerVuGeom {
 
 @inline(always)
 @budget(max_heap_allocs: 0)
-priv fn vu_live_box(lv: f32, usable: f32, track_h: f32) -> ui.LiveBox {
-    if lv > 0.003 {
-        let bw = giga_core.clamp_f32(usable * lv, 0.0, usable)
-        let fill = if lv > 0.90 { col_red() } else if lv > 0.72 { col_amber() } else { col_green_fx() }
+priv fn vu_live_box(norm: f32, usable: f32, track_h: f32) -> ui.LiveBox {
+    if norm > 0.006 {
+        let bw = giga_core.clamp_f32(usable * norm, 2.0, usable)
+        // Broadcast dB color zones: green (< -12 dB), amber (-12..-3 dB), red (> -3 dB)
+        let fill = if norm > 0.94 { col_red() } else if norm > 0.78 { col_amber() } else { col_green_fx() }
         ui.LiveBox { fill, rect: .Some(ui.Rect.new(0.0, 0.0, bw, track_h)) }
     } else {
         ui.LiveBox { fill: ui.Color.clear(), rect: .Some(ui.Rect.new(0.0, 0.0, 0.0, track_h)) }
     }
 }
 
-/// Zero-allocation GPU quad patcher for all Mixer VU meters + Mix header underlines via `FrameBuffers.apply_live`!
-/// Patches every active VU bar width & 3-zone color (green/amber/red) in place in <1 µs (ZERO draw/layout/commit!).
+/// Zero-allocation GPU quad patcher for all Mixer VU meters + Mix header VU strips via `FrameBuffers.apply_live`!
+/// Uses smoothed broadcast dB ballistics (`disp_ch_vu` / `disp_mix_vu`) in <1 µs (ZERO draw/layout/commit!).
 @budget(max_heap_allocs: 0)
 pub fn apply_live_vu_meters(s: AppState, vw: f32, vh: f32, mut fb: ui.engine.FrameBuffers) -> bool {
     if !fb.is_live_valid() { return false }
     let g = compute_mixer_vu_geom(s, vw, vh)
 
-    let ch_peaks: [f32; 32] = [0.0; 32]
+    let ch_raw: [f32; 32] = [0.0; 32]
     for i in 0u64..s.ch_meters.len() {
         let id = s.ch_meters[i].channel_id
         if id >= 0 && id < 32 {
             let l = s.ch_meters[i].post_peak_l
             let r = s.ch_meters[i].post_peak_r
-            ch_peaks[id.to_u64()] = if l > r { l } else { r }
-        }
-    }
-    let mix_peaks: [f32; 16] = [0.0; 16]
-    for i in 0u64..s.mix_meters.len() {
-        let id = s.mix_meters[i].mix_id
-        if id >= 0 && id < 16 {
-            let l = s.mix_meters[i].peak_l
-            let r = s.mix_meters[i].peak_r
-            mix_peaks[id.to_u64()] = if l > r { l } else { r }
+            ch_raw[id.to_u64()] = if l > r { l } else { r }
         }
     }
     let ch_muted: [bool; 32] = [false; 32]
@@ -1364,20 +1382,20 @@ pub fn apply_live_vu_meters(s: AppState, vw: f32, vh: f32, mut fb: ui.engine.Fra
         let mid = s.cfg.mixes[mi].id
         if mid >= 0 && mid < 16 {
             let sl = mid.to_u64()
-            let is_mon = mid == s.cfg.monitor_mix_id
-            let lv = if mix_muted[sl] { 0.0 } else { giga_core.clamp_f32(mix_peaks[sl], 0.0, 1.0) }
-            if lv > 0.004 {
-                let inset: f32 = if ul_inner_w > 24.0 { 10.0 } else { 0.0 }
-                let bw = giga_core.clamp_f32((ul_inner_w - inset * 2.0) * lv, 0.0, ul_inner_w - inset)
-                boxes[sl] = ui.LiveBox { fill: col_teal(), rect: .Some(ui.Rect.new(inset, 0.0, bw, 3.0)) }
-            } else if is_mon {
-                boxes[sl] = ui.LiveBox { fill: col_teal(), rect: .None }
+            let norm = if mix_muted[sl] { 0.0 } else { s.disp_mix_vu[sl] }
+            if norm > 0.006 {
+                let inset: f32 = if ul_inner_w > 24.0 { 6.0 } else { 0.0 }
+                let span = ul_inner_w - inset * 2.0
+                let bw = giga_core.clamp_f32(span * norm, 2.0, span)
+                let fill = if norm > 0.94 { col_red() } else if norm > 0.78 { col_amber() } else { col_teal() }
+                boxes[sl] = ui.LiveBox { fill, rect: .Some(ui.Rect.new(inset, 0.0, bw, 3.0)) }
             } else {
                 boxes[sl] = ui.LiveBox { fill: ui.Color.clear(), rect: .Some(ui.Rect.new(0.0, 0.0, 0.0, 3.0)) }
             }
         }
     }
 
+    let thumb_r = g.thumb_sz * 0.5
     for ci in 0u64..s.cfg.channels.len() {
         let cid = s.cfg.channels[ci].id
         if cid >= 0 && cid < 32 {
@@ -1387,26 +1405,31 @@ pub fn apply_live_vu_meters(s: AppState, vw: f32, vh: f32, mut fb: ui.engine.Fra
                 if sw > 46.0 { sw } else { 46.0 }
             } else { g.ch_sl_w }
             let eff_w = if sl_w < 52.0 { 52.0 } else { sl_w }
-            let usable = if eff_w > g.thumb_sz + 4.0 { eff_w - g.thumb_sz } else { 4.0 }
-            let lv = if ch_muted[cid.to_u64()] { 0.0 } else { giga_core.clamp_f32(ch_peaks[cid.to_u64()], 0.0, 1.0) }
-            boxes[16u64 + cid.to_u64()] = vu_live_box(lv, usable, g.track_h)
+            let usable = if eff_w > thumb_r + 4.0 { eff_w - thumb_r } else { 4.0 }
+            let norm = if ch_muted[cid.to_u64()] { 0.0 } else { s.disp_ch_vu[cid.to_u64()] }
+            boxes[16u64 + cid.to_u64()] = vu_live_box(norm, usable, g.track_h)
         }
     }
 
     let eff_cell_w = if g.cell_sl_w < 52.0 { 52.0 } else { g.cell_sl_w }
-    let cell_usable = if eff_cell_w > g.thumb_sz + 4.0 { eff_cell_w - g.thumb_sz } else { 4.0 }
+    let cell_usable = if eff_cell_w > thumb_r + 4.0 { eff_cell_w - thumb_r } else { 4.0 }
     for i in 0u64..s.cfg.cells.len() {
         let c = s.cfg.cells[i]
         if c.routed && c.channel_id >= 0 && c.channel_id < 16 && c.mix_id >= 0 && c.mix_id < 8 {
             let cid = c.channel_id.to_u64()
             let mid = c.mix_id.to_u64()
             let sl = 48u64 + (cid << 3u64) + mid
-            let lv = if c.muted || ch_muted[cid] || mix_muted[mid] {
+            let norm = if c.muted || ch_muted[cid] || mix_muted[mid] {
                 0.0
             } else {
-                giga_core.clamp_f32(ch_peaks[cid] * giga_core.clamp_f32(c.volume, 0.0, 1.0), 0.0, 1.0)
+                // Use smoothed channel VU scaled by perceptual cell fader ratio so cell meters glide identically!
+                let fader_scale = giga_core.clamp_f32(c.volume, 0.0, 1.0)
+                let raw_cell = ch_raw[cid] * giga_core.slider_to_gain(c.volume)
+                let cell_db = vu_db_norm(raw_cell)
+                let ch_sm = s.disp_ch_vu[cid] * fader_scale
+                if cell_db > ch_sm { ch_sm + (cell_db - ch_sm) * 0.5 } else { ch_sm }
             }
-            boxes[sl] = vu_live_box(lv, cell_usable, g.track_h)
+            boxes[sl] = vu_live_box(norm, cell_usable, g.track_h)
         }
     }
     fb.apply_live(boxes)
@@ -1954,11 +1977,11 @@ priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, vw: f32) {
             v.end_memo(move mg_top)
         }
 
-        // Bottom Live Footprint Card (Independent memo: CPU/RAM ticks NEVER rebuild sidebar nav!)
+        // Bottom Live Footprint Card (Independent memo: smoothed CPU/RAM updates at ~0.5 Hz -> zero Mixer flashes!)
         if !s.sidebar_collapsed {
             let foot_stamp = stamp_mix(
                 stamp_mix(
-                    round_tenths(s.telemetry.cpu_load_percent).to_u64(),
+                    round_tenths(s.sidebar_cpu_pct).to_u64(),
                     s.stats.memory_mb.to_u64(),
                 ),
                 (s.stats.active_usb_channels.to_u64() << 16u64) | s.stats.active_usb_mics.to_u64(),
@@ -1977,7 +2000,7 @@ priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, vw: f32) {
 
                 v.col("sb_daemon", ui.Box { w: .Fill, gap: 3.0, style: foot_st }) { mut v =>
                     v.text("sbd_h", "GIGA BLOOD (AVX2)", dh_st)
-                    v.text("sbd_m", "${fmt_1dp(s.telemetry.cpu_load_percent)}% CPU  •  ${s.stats.memory_mb.to_i64()} MB", dv_st)
+                    v.text("sbd_m", "${fmt_1dp(s.sidebar_cpu_pct)}% CPU  •  ${s.stats.memory_mb.to_i64()} MB", dv_st)
                     if s.stats.active_usb_channels > 0 || s.stats.active_usb_mics > 0 {
                         v.text("sbd_o", "${s.stats.active_usb_channels} Outputs • ${s.stats.active_usb_mics} Mics", ds_st)
                     }
@@ -2150,7 +2173,6 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
             let mcard_mon_st = v.style(ui.Style { bg: .Some(col_card()), border: .Some(col_teal().with_alpha(0.8)), border_w: 1.1, radius: card_r, clip_children: true })
             let mcard_mut_st = v.style(ui.Style { bg: .Some(col_muted_card()), border: .Some(col_border_muted()), border_w: 1.1, radius: card_r, clip_children: true })
             let mcard_mon_mut_st = v.style(ui.Style { bg: .Some(col_muted_card()), border: .Some(col_teal().with_alpha(0.8)), border_w: 1.1, radius: card_r, clip_children: true })
-            let ul_on_st = v.style(ui.Style { bg: .Some(col_teal()) })
             let ul_off_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
             let mix_title_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(title_pt, ui.FACE_MEDIUM)))
             let sub_muted_st = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.sized(sub_pt, ui.FACE_REGULAR)))
@@ -2258,7 +2280,7 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
                                     }
                                 }
                             }
-                            v.col("mx_ul_$mid", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 }, style: if is_mon { ul_on_st } else { ul_off_st } }) { mut v =>
+                            v.col("mx_ul_$mid", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 }, style: ul_off_st }) { mut v =>
                                 if mid >= 0 && mid < 16 {
                                     let _ = v.live_box(mid.to_u32())
                                 }
@@ -4651,10 +4673,21 @@ pub fn apply_live_bin_bytes(mut s: AppState, raw: [u8]) -> bool {
     tl.sample_rate = std.bytes.load_i32_le(raw, 32u64)
     tl.buffer_frames = std.bytes.load_i32_le(raw, 36u64)
     tl.xrun_count = std.bytes.load_u32_le(raw, 40u64)
-    if round_tenths(tl.cpu_load_percent) != round_tenths(s.telemetry.cpu_load_percent)
-        || round_tenths(tl.audio_latency_ms) != round_tenths(s.telemetry.audio_latency_ms)
-        || tl.xrun_count != s.telemetry.xrun_count {
+    if tl.xrun_count != s.telemetry.xrun_count
+        || (s.tab == .Settings && (round_tenths(tl.cpu_load_percent) != round_tenths(s.telemetry.cpu_load_percent)
+            || round_tenths(tl.audio_latency_ms) != round_tenths(s.telemetry.audio_latency_ms))) {
         p_flags = p_flags | POLL_UI
+    }
+    // Rate-limit sidebar CPU text redraws (~2.0s) so Mixer LiveBox VU bars NEVER suffer spurious full-window rebuilds!
+    s.cpu_ui_tick = s.cpu_ui_tick.wrapping_add(1u64)
+    if s.sidebar_cpu_pct == 0.0 || (s.cpu_ui_tick % 60u64) == 0u64 {
+        let old_t = round_tenths(s.sidebar_cpu_pct)
+        let new_t = round_tenths(tl.cpu_load_percent)
+        let diff = if new_t >= old_t { new_t - old_t } else { old_t - new_t }
+        if s.sidebar_cpu_pct == 0.0 || diff >= 2i64 {
+            s.sidebar_cpu_pct = tl.cpu_load_percent
+            p_flags = p_flags | POLL_UI
+        }
     }
     s.telemetry = tl
 
@@ -4681,11 +4714,17 @@ pub fn apply_live_bin_bytes(mut s: AppState, raw: [u8]) -> bool {
             }
             off += 24u64
             let pk = if pl > pr { pl } else { pr }
-            if pk > 0.003 { any_audio = true }
+            let target_vu = vu_db_norm(pk)
+            if cid >= 0 && cid < 32 {
+                let cidx = cid.to_u64()
+                let prev_vu = s.disp_ch_vu[cidx]
+                let next_vu = smooth_vu_step(prev_vu, target_vu)
+                s.disp_ch_vu[cidx] = next_vu
+                if next_vu > 0.006 || target_vu > 0.006 { any_audio = true }
+                if quant_peak(prev_vu) != quant_peak(next_vu) { p_flags = p_flags | POLL_VU }
+            }
             if ci < s.ch_meters.len() {
-                let old = s.ch_meters[ci]
-                let old_pk = if old.post_peak_l > old.post_peak_r { old.post_peak_l } else { old.post_peak_r }
-                if old.channel_id != cid || quant_peak(old_pk) != quant_peak(pk) { p_flags = p_flags | POLL_VU }
+                if s.ch_meters[ci].channel_id != cid { p_flags = p_flags | POLL_VU }
                 s.ch_meters[ci] = cm
             } else {
                 s.ch_meters.push(cm)
@@ -4701,11 +4740,17 @@ pub fn apply_live_bin_bytes(mut s: AppState, raw: [u8]) -> bool {
             let mm = giga_model.MixMeterInfo { mix_id: mid, peak_l: pl, peak_r: pr }
             off += 12u64
             let pk = if pl > pr { pl } else { pr }
-            if pk > 0.003 { any_audio = true }
+            let target_vu = vu_db_norm(pk)
+            if mid >= 0 && mid < 16 {
+                let midx = mid.to_u64()
+                let prev_vu = s.disp_mix_vu[midx]
+                let next_vu = smooth_vu_step(prev_vu, target_vu)
+                s.disp_mix_vu[midx] = next_vu
+                if next_vu > 0.006 || target_vu > 0.006 { any_audio = true }
+                if quant_peak(prev_vu) != quant_peak(next_vu) { p_flags = p_flags | POLL_VU }
+            }
             if mi < s.mix_meters.len() {
-                let old = s.mix_meters[mi]
-                let old_pk = if old.peak_l > old.peak_r { old.peak_l } else { old.peak_r }
-                if old.mix_id != mid || quant_peak(old_pk) != quant_peak(pk) { p_flags = p_flags | POLL_VU }
+                if s.mix_meters[mi].mix_id != mid { p_flags = p_flags | POLL_VU }
                 s.mix_meters[mi] = mm
             } else {
                 s.mix_meters.push(mm)
@@ -4819,9 +4864,13 @@ pub fn apply_live_snapshot_bytes(mut s: AppState, raw: [u8]) -> bool {
                 else if tl_len == 13u64 && t0 == 98u8 { let (v, ni) = scan_i64(raw, i); tl.buffer_frames = v.to_i32(); i = ni }
                 else { i = scan_skip_value(raw, i) }
             }
-            if round_tenths(tl.cpu_load_percent) != round_tenths(s.telemetry.cpu_load_percent)
-                || round_tenths(tl.audio_latency_ms) != round_tenths(s.telemetry.audio_latency_ms)
-                || tl.xrun_count != s.telemetry.xrun_count {
+            if tl.xrun_count != s.telemetry.xrun_count
+                || (s.tab == .Settings && (round_tenths(tl.cpu_load_percent) != round_tenths(s.telemetry.cpu_load_percent)
+                    || round_tenths(tl.audio_latency_ms) != round_tenths(s.telemetry.audio_latency_ms))) {
+                changed = true
+            }
+            if s.sidebar_cpu_pct == 0.0 {
+                s.sidebar_cpu_pct = tl.cpu_load_percent
                 changed = true
             }
             s.telemetry = tl
@@ -4855,11 +4904,17 @@ pub fn apply_live_snapshot_bytes(mut s: AppState, raw: [u8]) -> bool {
                     else { i = scan_skip_value(raw, i) }
                 }
                 let pk = if cm.post_peak_l > cm.post_peak_r { cm.post_peak_l } else { cm.post_peak_r }
-                if pk > 0.003 { any_audio = true }
+                let tvu = vu_db_norm(pk)
+                if cm.channel_id >= 0 && cm.channel_id < 32 {
+                    let cidx = cm.channel_id.to_u64()
+                    let prev_vu = s.disp_ch_vu[cidx]
+                    let next_vu = smooth_vu_step(prev_vu, tvu)
+                    s.disp_ch_vu[cidx] = next_vu
+                    if next_vu > 0.006 || tvu > 0.006 { any_audio = true }
+                    if quant_peak(prev_vu) != quant_peak(next_vu) { changed = true }
+                }
                 if ch_n < s.ch_meters.len() {
-                    let old = s.ch_meters[ch_n]
-                    let old_pk = if old.post_peak_l > old.post_peak_r { old.post_peak_l } else { old.post_peak_r }
-                    if old.channel_id != cm.channel_id || quant_peak(old_pk) != quant_peak(pk) { changed = true }
+                    if s.ch_meters[ch_n].channel_id != cm.channel_id { changed = true }
                     s.ch_meters[ch_n] = cm
                 } else {
                     s.ch_meters.push(cm)
@@ -4893,11 +4948,17 @@ pub fn apply_live_snapshot_bytes(mut s: AppState, raw: [u8]) -> bool {
                     else { i = scan_skip_value(raw, i) }
                 }
                 let pk = if mm.peak_l > mm.peak_r { mm.peak_l } else { mm.peak_r }
-                if pk > 0.003 { any_audio = true }
+                let tvu = vu_db_norm(pk)
+                if mm.mix_id >= 0 && mm.mix_id < 16 {
+                    let midx = mm.mix_id.to_u64()
+                    let prev_vu = s.disp_mix_vu[midx]
+                    let next_vu = smooth_vu_step(prev_vu, tvu)
+                    s.disp_mix_vu[midx] = next_vu
+                    if next_vu > 0.006 || tvu > 0.006 { any_audio = true }
+                    if quant_peak(prev_vu) != quant_peak(next_vu) { changed = true }
+                }
                 if mx_n < s.mix_meters.len() {
-                    let old = s.mix_meters[mx_n]
-                    let old_pk = if old.peak_l > old.peak_r { old.peak_l } else { old.peak_r }
-                    if old.mix_id != mm.mix_id || quant_peak(old_pk) != quant_peak(pk) { changed = true }
+                    if s.mix_meters[mx_n].mix_id != mm.mix_id { changed = true }
                     s.mix_meters[mx_n] = mm
                 } else {
                     s.mix_meters.push(mm)
@@ -4957,7 +5018,7 @@ pub fn apply_live_snapshot_bytes(mut s: AppState, raw: [u8]) -> bool {
 
     s.daemon_online = is_ok
     s.audio_active = any_audio
-    s.live_poll_flags = if is_ok && changed { POLL_UI | POLL_VU } else { 0u8 }
+    s.live_poll_flags = if is_ok && changed { POLL_UI } else if is_ok { POLL_VU } else { 0u8 }
     if any_audio { s.idle_ticks = 0u64 } else { s.idle_ticks = s.idle_ticks.wrapping_add(1u64) }
     is_ok && changed
 }
@@ -5301,15 +5362,15 @@ pub fn main() -> u8 {
             // Re-apply LiveBox VU quads immediately after ANY structural/resize rebuild of Main!
             sync_main_vu_after_present(state, mut runner, mut last_main_presented)
 
-            // Adaptive OS sleep interval: 1500ms minimized (-96.7% wakeups), 500ms Settings (-90%), 250ms silent (-80%), 50ms active VU!
+            // Adaptive OS sleep interval: 1500ms minimized, 500ms Settings, 250ms silent, 33ms (30 FPS) silky VU!
             let poll_ms: u64 = if !state.ui_visible {
                 1500u64
             } else if state.tab == .Settings {
                 500u64
-            } else if !state.audio_active && state.idle_ticks >= 20u64 {
+            } else if !state.audio_active && state.idle_ticks >= 25u64 {
                 250u64
             } else {
-                50u64
+                33u64
             }
             runner.set_idle_wait_ms(poll_ms)
 
@@ -5322,6 +5383,10 @@ pub fn main() -> u8 {
                 if (flags & (POLL_UI | POLL_PAD)) != 0u8 {
                     if state.ui_visible {
                         runner.invalidate(.Main)
+                        // Wake immediately after present so LiveBox VU bars patch in <0.2ms instead of sleeping 33-250ms!
+                        if state.tab == .Mixer {
+                            runner.wake_now()
+                        }
                     }
                     if (flags & POLL_PAD) != 0u8 && state.sb_popout_open {
                         runner.invalidate(.PadPopout)
@@ -5330,6 +5395,7 @@ pub fn main() -> u8 {
                     if state.tab == .Mixer {
                         if !try_patch_main_vu_live(state, mut runner) {
                             runner.invalidate(.Main)
+                            runner.wake_now()
                         }
                     } else if state.tab == .AudioFlow || state.tab == .FxRack {
                         runner.invalidate(.Main)

@@ -425,10 +425,17 @@ static DWORD WINAPI render_thread_fn(LPVOID param) {
         float in_tmp[4096 * 2];
         float out_tmp[4096 * 2];
         int drift_active = 0;
-        uint64_t target_fill = (uint64_t)eng_sr * (used_ac3 ? 6u : 10u) / 1000u;
-        uint64_t low_thresh  = (uint64_t)eng_sr * (used_ac3 ? 3u : 5u) / 1000u;
-        uint64_t high_thresh = (uint64_t)eng_sr * (used_ac3 ? 16u : 24u) / 1000u;
-        uint64_t max_keep    = (uint64_t)eng_sr * (used_ac3 ? 35u : 50u) / 1000u;
+        // Scale render ring cushion dynamically to device period (handles 10-20 ms Bluetooth A2DP bursts with 0 cutouts!)
+        uint64_t period_eng = (chosen_period > 0 && dev_sr > 0)
+            ? ((uint64_t)chosen_period * (uint64_t)eng_sr + (uint64_t)dev_sr - 1u) / (uint64_t)dev_sr
+            : ((uint64_t)eng_sr * 10u / 1000u);
+        uint64_t min_target = (uint64_t)eng_sr * (used_ac3 ? 8u : 12u) / 1000u;
+        uint64_t target_fill = period_eng + ((uint64_t)eng_sr * 6u / 1000u);
+        if (target_fill < min_target) target_fill = min_target;
+        uint64_t low_thresh  = target_fill / 2u;
+        uint64_t high_thresh = target_fill * 2u + ((uint64_t)eng_sr * 6u / 1000u);
+        uint64_t max_keep    = target_fill * 4u;
+        if (max_keep < (uint64_t)eng_sr * 60u / 1000u) max_keep = (uint64_t)eng_sr * 60u / 1000u;
         HANDLE wait_hs[2] = { ready_ev, slot->data_event };
 
         while (InterlockedCompareExchange(&slot->stop_req, 0, 0) == 0) {
@@ -455,12 +462,17 @@ static DWORD WINAPI render_thread_fn(LPVOID param) {
             }
 
             if (ring_avail == 0) {
-                // Only emit silence if WASAPI hardware buffer is actually running low
-                UINT32 low_hw = (chosen_period > 0) ? chosen_period : (buf_frames / 2);
+                // Only emit minimal silence if hardware buffer is genuinely about to underrun
+                UINT32 low_hw = (chosen_period > 0) ? (chosen_period / 2u) : (buf_frames / 4u);
+                if (low_hw < 48u) low_hw = 48u;
                 if (pad <= low_hw) {
-                    BYTE *dst = NULL;
-                    if (SUCCEEDED(IAudioRenderClient_GetBuffer(rc, avail_out, &dst)) && dst) {
-                        IAudioRenderClient_ReleaseBuffer(rc, avail_out, AUDCLNT_BUFFERFLAGS_SILENT);
+                    UINT32 sil_n = (chosen_period > 0) ? chosen_period : ((UINT32)dev_sr * 4u / 1000u);
+                    if (sil_n > avail_out) sil_n = avail_out;
+                    if (sil_n > 0) {
+                        BYTE *dst = NULL;
+                        if (SUCCEEDED(IAudioRenderClient_GetBuffer(rc, sil_n, &dst)) && dst) {
+                            IAudioRenderClient_ReleaseBuffer(rc, sil_n, AUDCLNT_BUFFERFLAGS_SILENT);
+                        }
                     }
                 }
                 continue;
@@ -661,12 +673,13 @@ void giga_os_render_push_mix(int32_t mix_id, const float *stereo, uint64_t frame
     if (!stereo || frames == 0 || !g_render_cs_init) return;
     if (!TryEnterCriticalSection(&g_render_cs)) return;
     int mon_idx = (int)InterlockedCompareExchange(&g_mon_render_idx, 0, 0);
-    int32_t mon_mix = (int32_t)InterlockedCompareExchange(&g_mon_mix_id, 0, 0);
     for (int i = 0; i < GIGA_MAX_MIXES; i++) {
         if (g_mix_maps[i].in_use && g_mix_maps[i].mix_id == mix_id) {
             for (int k = 0; k < g_mix_maps[i].render_count; k++) {
                 int ridx = g_mix_maps[i].render_idxs[k];
-                if (ridx == mon_idx && mix_id == mon_mix) continue; // monitor path owns this DAC
+                // Monitor path exclusively owns the monitor DAC regardless of which mix is monitored!
+                // Pushing another mix to mon_idx interleaves 2x frames into GigaRing -> severe 500Hz distortion.
+                if (ridx == mon_idx) continue;
                 push_to_render_idx(ridx, stereo, frames);
             }
             break;
@@ -1400,14 +1413,14 @@ int32_t giga_os_cap_remove_channel(int32_t ch_id) {
 static uint64_t pull_one_cap(GigaCapStream *s, float *dst, uint64_t frames) {
     uint64_t avail = giga_ring_avail_read(&s->ring);
     if (avail == 0) { s->primed = 0; s->needs_fade_in = 1; return 0; }
-    uint64_t target = (uint64_t)(s->engine_sr > 0 ? s->engine_sr : 48000) * 6u / 1000u;
+    uint64_t target = (uint64_t)(s->engine_sr > 0 ? s->engine_sr : 48000) * 10u / 1000u;
     if (target < frames * 2u) target = frames * 2u;
     if (!s->primed) {
         if (avail < target) return 0;
         s->primed = 1;
         s->needs_fade_in = 1;
     }
-    uint64_t max_keep = (uint64_t)(s->engine_sr > 0 ? s->engine_sr : 48000) * 35u / 1000u;
+    uint64_t max_keep = (uint64_t)(s->engine_sr > 0 ? s->engine_sr : 48000) * 50u / 1000u;
     if (avail > max_keep + frames) {
         giga_ring_discard(&s->ring, avail - target);
     }
@@ -1423,8 +1436,14 @@ static uint64_t pull_one_cap(GigaCapStream *s, float *dst, uint64_t frames) {
         s->needs_fade_in = 0;
     }
     if (got < frames) {
+        uint64_t fo = (got < 24u) ? got : 24u;
+        for (uint64_t i = 0; i < fo; i++) {
+            float g = (float)(fo - i) / (float)fo;
+            uint64_t idx = (got - fo + i) * 2u;
+            dst[idx] *= g;
+            dst[idx + 1u] *= g;
+        }
         memset(dst + got * 2u, 0, (frames - got) * 2u * sizeof(float));
-        s->primed = 0;
         s->needs_fade_in = 1;
     }
     return got;
