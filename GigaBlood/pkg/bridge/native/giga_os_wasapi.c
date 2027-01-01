@@ -1090,11 +1090,29 @@ static int proc_name_matches(const wchar_t *exe, const wchar_t *pat) {
     return _wcsicmp(exe, with_ext) == 0;
 }
 
+// Hard positive-feedback circuit-breaker: NEVER allow loopback capture on an empty/default
+// output endpoint OR on any active render/monitor output endpoint currently being driven by Giga!
+static int is_feedback_render_target(const wchar_t *dev_id) {
+    if (!dev_id || !dev_id[0]) return 1;
+    if (!g_render_cs_init) return 0;
+    int hit = 0;
+    EnterCriticalSection(&g_render_cs);
+    for (int i = 0; i < GIGA_MAX_RENDERS; i++) {
+        GigaRenderSlot *r = g_renders[i];
+        if (r && r->in_use && r->device_id[0] && _wcsicmp(r->device_id, dev_id) == 0) {
+            hit = 1;
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_render_cs);
+    return hit;
+}
+
 static void run_discovery_pass(void) {
     giga_os_usb_refresh_unresolved();
 
-    // Snapshot running processes once per pass
-    typedef struct { uint32_t pid; wchar_t name[64]; } ProcSnap;
+    // Snapshot running processes (with parent PID for process-tree deduplication!)
+    typedef struct { uint32_t pid; uint32_t ppid; wchar_t name[64]; } ProcSnap;
     ProcSnap snaps[512];
     int snap_cnt = 0;
     HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -1106,6 +1124,7 @@ static void run_discovery_pass(void) {
             do {
                 if (pe.th32ProcessID != 0 && pe.th32ProcessID != self_pid && snap_cnt < 512) {
                     snaps[snap_cnt].pid = pe.th32ProcessID;
+                    snaps[snap_cnt].ppid = pe.th32ParentProcessID;
                     wcsncpy(snaps[snap_cnt].name, pe.szExeFile, 63);
                     snaps[snap_cnt].name[63] = L'\0';
                     snap_cnt++;
@@ -1120,8 +1139,12 @@ static void run_discovery_pass(void) {
         GigaChanBinding *b = &g_chans[ci];
         if (!b->in_use) continue;
 
-        if (b->source_type == 1) {
-            // Physical Microphone
+        if (b->source_type == 3) {
+            // SourceType 3 = Soundboard: Pure-Blood in-process synth/PCM only, NEVER capture any OS device!
+            if (b->cap_count > 0) stop_channel_caps_locked(b);
+            InterlockedExchange(&b->active_app_count, 0);
+        } else if (b->source_type == 1) {
+            // SourceType 1 = Physical Microphone
             int need_start = (b->cap_count == 0);
             if (!need_start && b->caps[0]) {
                 if (InterlockedCompareExchange(&b->caps[0]->failed, 0, 0) != 0 ||
@@ -1135,16 +1158,15 @@ static void run_discovery_pass(void) {
                 if (s) { b->caps[0] = s; b->cap_count = 1; }
             }
             InterlockedExchange(&b->active_app_count, b->cap_count > 0 ? 1 : 0);
-        } else if (b->source_type == 3 || b->source_type == 4) {
-            // Device Loopback / System Audio
-            wchar_t usb_ep[BSS_MAX_ID_STR] = {0};
-            int has_usb = (b->source_type == 4) && giga_os_usb_ch_get_endpoint_id(b->ch_id, usb_ep, BSS_MAX_ID_STR);
-            if (has_usb) {
+        } else if (b->source_type == 2) {
+            // SourceType 2 = Virtual Loopback: require explicit non-feedback endpoint (never active render/monitor!)
+            if (is_feedback_render_target(b->device_id)) {
                 if (b->cap_count > 0) stop_channel_caps_locked(b);
-                InterlockedExchange(&b->active_app_count, giga_os_usb_ch_is_streaming(b->ch_id) ? 1 : 0);
+                InterlockedExchange(&b->active_app_count, 0);
             } else {
                 int need_start = (b->cap_count == 0);
-                if (!need_start && b->caps[0] && InterlockedCompareExchange(&b->caps[0]->failed, 0, 0) != 0) {
+                if (!need_start && b->caps[0] && (InterlockedCompareExchange(&b->caps[0]->failed, 0, 0) != 0 ||
+                    _wcsicmp(b->caps[0]->device_id, b->device_id) != 0)) {
                     stop_channel_caps_locked(b);
                     need_start = 1;
                 }
@@ -1154,39 +1176,87 @@ static void run_discovery_pass(void) {
                 }
                 InterlockedExchange(&b->active_app_count, b->cap_count > 0 ? 1 : 0);
             }
+        } else if (b->source_type == 4) {
+            // SourceType 4 = System (Other): prefer Virtual USB playback sink; NEVER fall back to monitor/default loopback!
+            wchar_t usb_ep[BSS_MAX_ID_STR] = {0};
+            int has_usb = giga_os_usb_ch_get_endpoint_id(b->ch_id, usb_ep, BSS_MAX_ID_STR);
+            if (has_usb) {
+                if (b->cap_count > 0) stop_channel_caps_locked(b);
+                InterlockedExchange(&b->active_app_count, giga_os_usb_ch_is_streaming(b->ch_id) ? 1 : 0);
+            } else if (!is_feedback_render_target(b->device_id)) {
+                int need_start = (b->cap_count == 0);
+                if (!need_start && b->caps[0] && (InterlockedCompareExchange(&b->caps[0]->failed, 0, 0) != 0 ||
+                    _wcsicmp(b->caps[0]->device_id, b->device_id) != 0)) {
+                    stop_channel_caps_locked(b);
+                    need_start = 1;
+                }
+                if (need_start && b->in_use) {
+                    GigaCapStream *s = start_cap_stream(CAP_KIND_LOOPBACK, b->device_id, 0);
+                    if (s) { b->caps[0] = s; b->cap_count = 1; }
+                }
+                InterlockedExchange(&b->active_app_count, b->cap_count > 0 ? 1 : 0);
+            } else {
+                // No USB sink resolved yet & device_id empty or matches monitor/render -> stay silent (zero feedback!)
+                if (b->cap_count > 0) stop_channel_caps_locked(b);
+                InterlockedExchange(&b->active_app_count, 0);
+            }
         } else if (b->source_type == 0) {
-            // Application Capture: match running processes
-            uint32_t matched[GIGA_MAX_CAP_PER_CH];
-            int mcnt = 0;
-            for (int si = 0; si < snap_cnt && mcnt < GIGA_MAX_CAP_PER_CH; si++) {
+            // SourceType 0 = Application Capture: match running processes
+            uint32_t all_matched[GIGA_MAX_CAP_PER_CH];
+            uint32_t all_ppids[GIGA_MAX_CAP_PER_CH];
+            int all_cnt = 0;
+            for (int si = 0; si < snap_cnt && all_cnt < GIGA_MAX_CAP_PER_CH; si++) {
                 for (int pi = 0; pi < b->proc_count; pi++) {
                     if (proc_name_matches(snaps[si].name, b->proc_names[pi])) {
-                        matched[mcnt++] = snaps[si].pid;
+                        all_matched[all_cnt] = snaps[si].pid;
+                        all_ppids[all_cnt] = snaps[si].ppid;
+                        all_cnt++;
                         break;
                     }
                 }
             }
-            InterlockedExchange(&b->active_app_count, mcnt);
+            InterlockedExchange(&b->active_app_count, all_cnt);
 
             wchar_t usb_ep[BSS_MAX_ID_STR] = {0};
             int has_usb = giga_os_usb_ch_get_endpoint_id(b->ch_id, usb_ep, BSS_MAX_ID_STR);
             if (has_usb) {
-                // Virtual USB playback sink active -> route matched PIDs directly to USB sink (zero Process Loopback!)
+                // Virtual USB playback sink active -> route ALL matched PIDs directly to USB sink (zero Process Loopback!)
                 if (b->cap_count > 0) stop_channel_caps_locked(b);
                 LeaveCriticalSection(&g_cap_cs);
-                for (int m = 0; m < mcnt; m++) {
-                    giga_os_route_process_to_endpoint(matched[m], usb_ep);
+                for (int m = 0; m < all_cnt; m++) {
+                    giga_os_route_process_to_endpoint(all_matched[m], usb_ep);
                 }
                 EnterCriticalSection(&g_cap_cs);
-            } else {
-                // Process Loopback fallback
-                // Remove streams for exited or failed PIDs
+            } else if (g_silent_sink[0] != L'\0') {
+                // Process Loopback fallback ONLY when a silent sink exists (prevents double-play!)
+                // Deduplicate process trees so child processes aren't captured & summed alongside their root parent!
+                uint32_t roots[GIGA_MAX_CAP_PER_CH];
+                int rcnt = 0;
+                for (int m = 0; m < all_cnt; m++) {
+                    int has_matched_ancestor = 0;
+                    uint32_t cur_ppid = all_ppids[m];
+                    for (int depth = 0; depth < 8 && cur_ppid != 0; depth++) {
+                        int found_in_matched = 0;
+                        for (int j = 0; j < all_cnt; j++) {
+                            if (all_matched[j] == cur_ppid && j != m) { found_in_matched = 1; break; }
+                        }
+                        if (found_in_matched) { has_matched_ancestor = 1; break; }
+                        uint32_t next_ppid = 0;
+                        for (int si = 0; si < snap_cnt; si++) {
+                            if (snaps[si].pid == cur_ppid) { next_ppid = snaps[si].ppid; break; }
+                        }
+                        if (next_ppid == cur_ppid) break;
+                        cur_ppid = next_ppid;
+                    }
+                    if (!has_matched_ancestor) roots[rcnt++] = all_matched[m];
+                }
+                // Remove streams for exited, failed, or non-root PIDs
                 for (int k = b->cap_count - 1; k >= 0; k--) {
                     GigaCapStream *cs = b->caps[k];
                     int keep = 0;
                     if (cs && InterlockedCompareExchange(&cs->failed, 0, 0) == 0) {
-                        for (int m = 0; m < mcnt; m++) {
-                            if (matched[m] == cs->target_pid) { keep = 1; break; }
+                        for (int m = 0; m < rcnt; m++) {
+                            if (roots[m] == cs->target_pid) { keep = 1; break; }
                         }
                     }
                     if (!keep) {
@@ -1198,25 +1268,28 @@ static void run_discovery_pass(void) {
                         EnterCriticalSection(&g_cap_cs);
                     }
                 }
-                // Start Process Loopback for newly matched PIDs
-                for (int m = 0; m < mcnt && b->cap_count < GIGA_MAX_CAP_PER_CH; m++) {
+                // Start Process Loopback for newly matched root PIDs + route all matched PIDs to silent sink
+                wchar_t ss[BSS_MAX_ID_STR];
+                wcsncpy(ss, g_silent_sink, BSS_MAX_ID_STR - 1);
+                ss[BSS_MAX_ID_STR - 1] = L'\0';
+                for (int m = 0; m < rcnt && b->cap_count < GIGA_MAX_CAP_PER_CH; m++) {
                     int exists = 0;
                     for (int k = 0; k < b->cap_count; k++) {
-                        if (b->caps[k] && b->caps[k]->target_pid == matched[m]) { exists = 1; break; }
+                        if (b->caps[k] && b->caps[k]->target_pid == roots[m]) { exists = 1; break; }
                     }
                     if (!exists) {
-                        GigaCapStream *ns = start_cap_stream(CAP_KIND_PROCESS, NULL, matched[m]);
+                        GigaCapStream *ns = start_cap_stream(CAP_KIND_PROCESS, NULL, roots[m]);
                         if (ns) b->caps[b->cap_count++] = ns;
-                        if (g_silent_sink[0]) {
-                            wchar_t ss[BSS_MAX_ID_STR];
-                            wcsncpy(ss, g_silent_sink, BSS_MAX_ID_STR - 1);
-                            ss[BSS_MAX_ID_STR - 1] = L'\0';
-                            LeaveCriticalSection(&g_cap_cs);
-                            giga_os_route_process_to_endpoint(matched[m], ss);
-                            EnterCriticalSection(&g_cap_cs);
-                        }
                     }
                 }
+                LeaveCriticalSection(&g_cap_cs);
+                for (int m = 0; m < all_cnt; m++) {
+                    giga_os_route_process_to_endpoint(all_matched[m], ss);
+                }
+                EnterCriticalSection(&g_cap_cs);
+            } else {
+                // Neither Virtual USB sink nor silent sink is ready yet -> do NOT double-play via process loopback!
+                if (b->cap_count > 0) stop_channel_caps_locked(b);
             }
         }
     }
@@ -1360,11 +1433,16 @@ int32_t giga_os_cap_pull_channel(int32_t ch_id, float *out_stereo, uint64_t fram
     // 1. Pull from Virtual USB Playback Channel Sink first (lock-free!)
     int32_t got_any = giga_os_usb_ch_pull(ch_id, out_stereo, frames);
 
-    // 2. Pull & sum from any active WASAPI capture streams on this channel
+    // 2. Pull & sum from any active WASAPI capture streams on this channel (never Soundboard source_type==3!)
     if (g_cap_cs_init && TryEnterCriticalSection(&g_cap_cs)) {
         float tmp[2048 * 2];
         for (int i = 0; i < GIGA_MAX_CHANNELS; i++) {
             if (g_chans[i].in_use && g_chans[i].ch_id == ch_id) {
+                if (g_chans[i].source_type == 3) {
+                    memset(out_stereo, 0, frames * 2u * sizeof(float));
+                    got_any = 0;
+                    break;
+                }
                 for (int k = 0; k < g_chans[i].cap_count; k++) {
                     GigaCapStream *cs = g_chans[i].caps[k];
                     if (!cs) continue;

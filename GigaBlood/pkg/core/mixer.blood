@@ -7,7 +7,8 @@ namespace giga_core
 pub const MIXER_SMOOTH_COEFF: f32 = 0.025
 pub const MIXER_SRC_APPS: i32 = 0
 pub const MIXER_SRC_MIC: i32 = 1
-pub const MIXER_SRC_SOUNDBOARD: i32 = 2
+pub const MIXER_SRC_LOOPBACK: i32 = 2
+pub const MIXER_SRC_SOUNDBOARD: i32 = 3
 pub const MIXER_SRC_SYSTEM: i32 = 4
 
 @derive(Copy)

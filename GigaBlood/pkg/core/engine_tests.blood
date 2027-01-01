@@ -1049,3 +1049,27 @@ test "28: Zero-allocation @budget proof across full Pure-Blood MixerGraph + Pro 
     assert m.telemetry.total_blocks == 1
     assert peak_of(m.monitor_buf[0u64..192u64]) > 0.0
 }
+
+test "29: SourceType enum matches config.json (Apps=0, Mic=1, Loopback=2, Soundboard=3, System=4)" {
+    assert MIXER_SRC_APPS == 0
+    assert MIXER_SRC_MIC == 1
+    assert MIXER_SRC_LOOPBACK == 2
+    assert MIXER_SRC_SOUNDBOARD == 3
+    assert MIXER_SRC_SYSTEM == 4
+
+    let m = mixer_new(48000, 96)
+    mixer_upsert_channel(mut m, 10, MIXER_SRC_LOOPBACK, 1.0, false)
+    mixer_upsert_channel(mut m, 11, MIXER_SRC_SOUNDBOARD, 1.0, false)
+    mixer_upsert_mix(mut m, 1, 1.0, false)
+    mixer_set_cell(mut m, 10, 1, CellRoute.Live, 1.0)
+    mixer_set_cell(mut m, 11, 1, CellRoute.Live, 1.0)
+
+    let pad_pcm = make_sine_stereo(960, 440.0, 48000.0, 0.5, false, 0)
+    let _ = soundboard_load_pcm(mut m.soundboard, 1, pad_pcm, 48000, 1.0, PLAY_OVERLAP, 0.0, 0.0, 0.0, 0.0)
+    let _ = soundboard_trigger(mut m.soundboard, 1)
+    mixer_process_block(mut m, 96)
+
+    // Loopback (2) stays silent; Soundboard (3) renders the triggered pad!
+    assert peak_of(m.channels[0].audio_buf[0u64..192u64]) < 1.0e-6
+    assert peak_of(m.channels[1].audio_buf[0u64..192u64]) > 0.1
+}
