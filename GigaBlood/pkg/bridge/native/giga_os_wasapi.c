@@ -703,7 +703,7 @@ int32_t giga_os_render_active_count(void) {
 #define CAP_KIND_LOOPBACK 1
 #define CAP_KIND_PROCESS  2
 #define GIGA_MAX_CAP_PER_CH 32
-#define GIGA_MAX_PROC_NAMES 128
+#define GIGA_MAX_PROC_NAMES 120
 
 // C11 COM Process Loopback Completion Handler (IActivateAudioInterfaceCompletionHandler + IAgileObject)
 typedef struct {
