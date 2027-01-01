@@ -184,6 +184,8 @@ priv fn stamp_mix(h: u64, v: u64) -> u64 {
     (h ^ v).wrapping_mul(1099511628211u64)
 }
 
+priv const VU_ROUND_STEPS: f32 = 32.0
+
 /// Broadcast logarithmic dB VU mapping (-54 dBFS floor -> 0.0, 0 dBFS -> 1.0) so normal listening
 /// levels (-36 to -12 dBFS) fill meters smoothly and accurately instead of twitching in 0..4 px!
 @inline(always)
@@ -195,23 +197,48 @@ priv fn vu_db_norm(lv: f32) -> f32 {
     giga_core.clamp_f32((db + 54.0) / 54.0, 0.0, 1.0)
 }
 
+/// Round normalized VU level into clean 1/32 (~1.7 dB) console-meter steps so bars glide cleanly
+/// without 1-2 px nervous edge jitter while preserving full broadcast audio accuracy.
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn round_vu(norm: f32) -> f32 {
+    if norm <= 0.015 { return 0.0 }
+    let c = giga_core.clamp_f32(norm, 0.0, 1.0)
+    std.f32.round(c * VU_ROUND_STEPS) / VU_ROUND_STEPS
+}
+
+/// Damped broadcast VU ballistics with +/-1.9 dB hysteresis deadband:
+/// - Clean rounded onset from silence (on-beat accuracy & steady-state idempotency)
+/// - Holds rock-solid on tiny micro-ripple (eliminates nervous quivering & rapid repatches)
+/// - Smooth damped rise when active + constant-dB/s velvet release glide
 @inline(always)
 @budget(max_heap_allocs: 0)
 priv fn smooth_vu_step(cur: f32, target: f32) -> f32 {
-    let next = if target >= cur {
-        target
-    } else {
-        let decayed = cur * 0.86
-        if decayed > target { decayed } else { target }
+    if target <= 0.015 {
+        let next_z = cur - 0.028
+        return if next_z <= 0.015 { 0.0 } else { next_z }
     }
-    if next < 0.008 { 0.0 } else { giga_core.clamp_f32(next, 0.0, 1.0) }
+    if cur <= 0.015 {
+        return round_vu(target)
+    }
+    let delta = target - cur
+    if delta > -0.035 && delta < 0.035 {
+        return cur
+    }
+    let next = if delta > 0.0 {
+        if target > 0.94 { target } else { cur + delta * 0.55 }
+    } else {
+        let glided = cur - 0.028
+        if glided > target { glided } else { target }
+    }
+    if next <= 0.015 { 0.0 } else { giga_core.clamp_f32(next, 0.0, 1.0) }
 }
 
 @inline(always)
 priv fn quant_peak(lv: f32) -> u64 {
-    if lv <= 0.005 { return 0u64 }
+    if lv <= 0.015 { return 0u64 }
     let c = giga_core.clamp_f32(lv, 0.0, 1.0)
-    (c * 200.0 + 0.5).to_u64()
+    (c * VU_ROUND_STEPS + 0.5).to_u64()
 }
 
 // =========================================================================
@@ -1339,10 +1366,11 @@ priv fn compute_mixer_vu_geom(s: AppState, vw: f32, vh: f32) -> MixerVuGeom {
 @inline(always)
 @budget(max_heap_allocs: 0)
 priv fn vu_live_box(norm: f32, usable: f32, track_h: f32) -> ui.LiveBox {
-    if norm > 0.006 {
-        let bw = giga_core.clamp_f32(usable * norm, 2.0, usable)
+    let r = round_vu(norm)
+    if r > 0.0 {
+        let bw = giga_core.clamp_f32(usable * r, 2.0, usable)
         // Broadcast dB color zones: green (< -12 dB), amber (-12..-3 dB), red (> -3 dB)
-        let fill = if norm > 0.94 { col_red() } else if norm > 0.78 { col_amber() } else { col_green_fx() }
+        let fill = if r > 0.94 { col_red() } else if r > 0.78 { col_amber() } else { col_green_fx() }
         ui.LiveBox { fill, rect: .Some(ui.Rect.new(0.0, 0.0, bw, track_h)) }
     } else {
         ui.LiveBox { fill: ui.Color.clear(), rect: .Some(ui.Rect.new(0.0, 0.0, 0.0, track_h)) }
@@ -1350,21 +1378,12 @@ priv fn vu_live_box(norm: f32, usable: f32, track_h: f32) -> ui.LiveBox {
 }
 
 /// Zero-allocation GPU quad patcher for all Mixer VU meters + Mix header VU strips via `FrameBuffers.apply_live`!
-/// Uses smoothed broadcast dB ballistics (`disp_ch_vu` / `disp_mix_vu`) in <1 µs (ZERO draw/layout/commit!).
+/// Uses rounded broadcast dB ballistics (`disp_ch_vu` / `disp_mix_vu`) in <1 µs (ZERO draw/layout/commit!).
 @budget(max_heap_allocs: 0)
 pub fn apply_live_vu_meters(s: AppState, vw: f32, vh: f32, mut fb: ui.engine.FrameBuffers) -> bool {
     if !fb.is_live_valid() { return false }
     let g = compute_mixer_vu_geom(s, vw, vh)
 
-    let ch_raw: [f32; 32] = [0.0; 32]
-    for i in 0u64..s.ch_meters.len() {
-        let id = s.ch_meters[i].channel_id
-        if id >= 0 && id < 32 {
-            let l = s.ch_meters[i].post_peak_l
-            let r = s.ch_meters[i].post_peak_r
-            ch_raw[id.to_u64()] = if l > r { l } else { r }
-        }
-    }
     let ch_muted: [bool; 32] = [false; 32]
     for i in 0u64..s.cfg.channels.len() {
         let id = s.cfg.channels[i].id
@@ -1382,12 +1401,12 @@ pub fn apply_live_vu_meters(s: AppState, vw: f32, vh: f32, mut fb: ui.engine.Fra
         let mid = s.cfg.mixes[mi].id
         if mid >= 0 && mid < 16 {
             let sl = mid.to_u64()
-            let norm = if mix_muted[sl] { 0.0 } else { s.disp_mix_vu[sl] }
-            if norm > 0.006 {
+            let r = if mix_muted[sl] { 0.0 } else { round_vu(s.disp_mix_vu[sl]) }
+            if r > 0.0 {
                 let inset: f32 = if ul_inner_w > 24.0 { 6.0 } else { 0.0 }
                 let span = ul_inner_w - inset * 2.0
-                let bw = giga_core.clamp_f32(span * norm, 2.0, span)
-                let fill = if norm > 0.94 { col_red() } else if norm > 0.78 { col_amber() } else { col_teal() }
+                let bw = giga_core.clamp_f32(span * r, 2.0, span)
+                let fill = if r > 0.94 { col_red() } else if r > 0.78 { col_amber() } else { col_teal() }
                 boxes[sl] = ui.LiveBox { fill, rect: .Some(ui.Rect.new(inset, 0.0, bw, 3.0)) }
             } else {
                 boxes[sl] = ui.LiveBox { fill: ui.Color.clear(), rect: .Some(ui.Rect.new(0.0, 0.0, 0.0, 3.0)) }
@@ -1422,12 +1441,15 @@ pub fn apply_live_vu_meters(s: AppState, vw: f32, vh: f32, mut fb: ui.engine.Fra
             let norm = if c.muted || ch_muted[cid] || mix_muted[mid] {
                 0.0
             } else {
-                // Use smoothed channel VU scaled by perceptual cell fader ratio so cell meters glide identically!
-                let fader_scale = giga_core.clamp_f32(c.volume, 0.0, 1.0)
-                let raw_cell = ch_raw[cid] * giga_core.slider_to_gain(c.volume)
-                let cell_db = vu_db_norm(raw_cell)
-                let ch_sm = s.disp_ch_vu[cid] * fader_scale
-                if cell_db > ch_sm { ch_sm + (cell_db - ch_sm) * 0.5 } else { ch_sm }
+                // Purely derived from smoothed channel VU + exact dB fader offset (zero raw-peak jitter!)
+                let ch_vu = s.disp_ch_vu[cid]
+                let gain = giga_core.slider_to_gain(c.volume)
+                if ch_vu <= 0.012 || gain <= 0.0001 {
+                    0.0
+                } else {
+                    let gain_db = 20.0 * std.f32.log10(gain)
+                    giga_core.clamp_f32(ch_vu + gain_db / 54.0, 0.0, 1.0)
+                }
             }
             boxes[sl] = vu_live_box(norm, cell_usable, g.track_h)
         }
@@ -3005,29 +3027,19 @@ priv fn draw_flow_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h: f
     let sel_out_idx = s.flow_sel_out_idx
     let sel_out_key = if sel_kind == 3u8 && sel_out_idx < outputs.len() { outputs[sel_out_idx].key } else { "" }
 
-    // Pre-index channel & mix live levels into O(1) tables
+    // Pre-index smoothed & rounded channel & mix live levels into O(1) tables
     let ch_peaks: [f32; 32] = [0.0; 32]
     let active_mask: u64 = 0u64
-    for i in 0u64..s.ch_meters.len() {
-        let id = s.ch_meters[i].channel_id
-        if id >= 0 && id < 32 {
-            let l = s.ch_meters[i].post_peak_l
-            let r = s.ch_meters[i].post_peak_r
-            let pk = if l > r { l } else { r }
-            ch_peaks[id.to_u64()] = pk
-            if pk > 0.015 { active_mask = active_mask | (1u64 << id.to_u64()) }
-        }
+    for i in 0u64..32u64 {
+        let r = round_vu(s.disp_ch_vu[i])
+        ch_peaks[i] = r
+        if r > 0.0 { active_mask = active_mask | (1u64 << i) }
     }
     let mix_peaks: [f32; 16] = [0.0; 16]
-    for i in 0u64..s.mix_meters.len() {
-        let id = s.mix_meters[i].mix_id
-        if id >= 0 && id < 16 {
-            let l = s.mix_meters[i].peak_l
-            let r = s.mix_meters[i].peak_r
-            let pk = if l > r { l } else { r }
-            mix_peaks[id.to_u64()] = pk
-            if pk > 0.015 { active_mask = active_mask | (1u64 << (32u64 + id.to_u64())) }
-        }
+    for i in 0u64..16u64 {
+        let r = round_vu(s.disp_mix_vu[i])
+        mix_peaks[i] = r
+        if r > 0.0 { active_mask = active_mask | (1u64 << (32u64 + i)) }
     }
 
     // Dynamic canvas sizing (fills full available viewport cleanly!)
@@ -3746,8 +3758,7 @@ priv fn draw_pad_studio_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, ava
     let sb_ch_muted = if sb_ch_idx_opt is .Some(ci) { s.cfg.channels[ci].muted } else { false }
     let sb_ch_vol = if sb_ch_idx_opt is .Some(ci) { s.cfg.channels[ci].master_volume } else { 0.85 }
     let sb_ch_fx = if sb_ch_idx_opt is .Some(ci) { giga_model.channel_has_any_fx(s.cfg.channels[ci]) } else { false }
-    let sb_ch_meter = find_ch_meter(s.ch_meters, sb_ch_id)
-    let sb_ch_pk = if sb_ch_meter.post_peak_l > sb_ch_meter.post_peak_r { sb_ch_meter.post_peak_l } else { sb_ch_meter.post_peak_r }
+    let sb_ch_pk = if sb_ch_id >= 0 && sb_ch_id < 32 { round_vu(s.disp_ch_vu[sb_ch_id.to_u64()]) } else { 0.0 }
 
     // Deduplicated live outputs for Stage 4 (exact Audio Flow logic!)
     let outputs: Vec<FlowOutNode> = []
@@ -4720,7 +4731,7 @@ pub fn apply_live_bin_bytes(mut s: AppState, raw: [u8]) -> bool {
                 let prev_vu = s.disp_ch_vu[cidx]
                 let next_vu = smooth_vu_step(prev_vu, target_vu)
                 s.disp_ch_vu[cidx] = next_vu
-                if next_vu > 0.006 || target_vu > 0.006 { any_audio = true }
+                if next_vu > 0.012 || target_vu > 0.012 { any_audio = true }
                 if quant_peak(prev_vu) != quant_peak(next_vu) { p_flags = p_flags | POLL_VU }
             }
             if ci < s.ch_meters.len() {
@@ -4746,7 +4757,7 @@ pub fn apply_live_bin_bytes(mut s: AppState, raw: [u8]) -> bool {
                 let prev_vu = s.disp_mix_vu[midx]
                 let next_vu = smooth_vu_step(prev_vu, target_vu)
                 s.disp_mix_vu[midx] = next_vu
-                if next_vu > 0.006 || target_vu > 0.006 { any_audio = true }
+                if next_vu > 0.012 || target_vu > 0.012 { any_audio = true }
                 if quant_peak(prev_vu) != quant_peak(next_vu) { p_flags = p_flags | POLL_VU }
             }
             if mi < s.mix_meters.len() {
@@ -4910,7 +4921,7 @@ pub fn apply_live_snapshot_bytes(mut s: AppState, raw: [u8]) -> bool {
                     let prev_vu = s.disp_ch_vu[cidx]
                     let next_vu = smooth_vu_step(prev_vu, tvu)
                     s.disp_ch_vu[cidx] = next_vu
-                    if next_vu > 0.006 || tvu > 0.006 { any_audio = true }
+                    if next_vu > 0.012 || tvu > 0.012 { any_audio = true }
                     if quant_peak(prev_vu) != quant_peak(next_vu) { changed = true }
                 }
                 if ch_n < s.ch_meters.len() {
@@ -4954,7 +4965,7 @@ pub fn apply_live_snapshot_bytes(mut s: AppState, raw: [u8]) -> bool {
                     let prev_vu = s.disp_mix_vu[midx]
                     let next_vu = smooth_vu_step(prev_vu, tvu)
                     s.disp_mix_vu[midx] = next_vu
-                    if next_vu > 0.006 || tvu > 0.006 { any_audio = true }
+                    if next_vu > 0.012 || tvu > 0.012 { any_audio = true }
                     if quant_peak(prev_vu) != quant_peak(next_vu) { changed = true }
                 }
                 if mx_n < s.mix_meters.len() {
