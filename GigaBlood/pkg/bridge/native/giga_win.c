@@ -1444,11 +1444,13 @@ int32_t giga_ipc_client_call(const uint8_t *req, uint64_t req_len, uint8_t *out_
 #define ID_TRAY_STOP_SB  1003
 #define ID_TRAY_EXIT     1004
 #define ID_TRAY_RELOAD   1005
+#define ID_TRAY_WATCHDOG 2001
 
 static HANDLE g_mutex_handle = NULL;
 static HWND   g_tray_hwnd = NULL;
 static HICON  g_tray_icon = NULL;
 static UINT   g_wm_taskbar_created = 0;
+static int    g_tray_icon_added = 0;
 static volatile LONG g_tray_mic_muted = 0;
 static volatile LONG g_tray_latency_x10 = 20;
 static HANDLE g_tray_thread = NULL;
@@ -1550,7 +1552,7 @@ static void format_tray_tooltip(wchar_t *dst, size_t cap) {
     dst[cap - 1] = L'\0';
 }
 
-static void apply_tray_icon(HWND hwnd, DWORD action) {
+static BOOL apply_tray_icon(HWND hwnd, DWORD action) {
     NOTIFYICONDATAW nid;
     memset(&nid, 0, sizeof(nid));
     nid.cbSize = sizeof(nid);
@@ -1560,13 +1562,42 @@ static void apply_tray_icon(HWND hwnd, DWORD action) {
     nid.uCallbackMessage = WM_GIGA_TRAY;
     nid.hIcon = g_tray_icon;
     format_tray_tooltip(nid.szTip, 128);
-    Shell_NotifyIconW(action, &nid);
+    BOOL ok = Shell_NotifyIconW(action, &nid);
+    if (action == NIM_ADD) {
+        g_tray_icon_added = ok ? 1 : 0;
+    } else if (action == NIM_MODIFY && !ok) {
+        // Shell dropped the icon (Explorer restart, logon race, or display reconnect) -> re-add immediately!
+        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        ok = Shell_NotifyIconW(NIM_ADD, &nid);
+        g_tray_icon_added = ok ? 1 : 0;
+    }
+    return ok;
+}
+
+static void ensure_tray_icon_present(HWND hwnd) {
+    if (!hwnd) return;
+    if (!g_tray_icon) {
+        int icon_px = GetSystemMetrics(SM_CXSMICON);
+        if (icon_px < 16) icon_px = 16;
+        g_tray_icon = load_giga_icon_size(icon_px);
+    }
+    if (!g_tray_icon_added) {
+        apply_tray_icon(hwnd, NIM_ADD);
+    } else {
+        // Verify shell still holds our icon; apply_tray_icon auto-falls back to NIM_ADD if dropped!
+        apply_tray_icon(hwnd, NIM_MODIFY);
+    }
 }
 
 static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (g_wm_taskbar_created != 0 && msg == g_wm_taskbar_created) {
         // Explorer restarted -> instantly restore the ultralight Blood tray icon!
+        g_tray_icon_added = 0;
         apply_tray_icon(hwnd, NIM_ADD);
+        return 0;
+    }
+    if (msg == WM_TIMER && wp == ID_TRAY_WATCHDOG) {
+        ensure_tray_icon_present(hwnd);
         return 0;
     }
     if (msg == WM_GIGA_TRAY) {
@@ -1593,7 +1624,7 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     } else if (msg == WM_GIGA_TRAY_TIP) {
-        apply_tray_icon(hwnd, NIM_MODIFY);
+        ensure_tray_icon_present(hwnd);
         return 0;
     } else if (msg == WM_COMMAND) {
         WORD id = LOWORD(wp);
@@ -1620,12 +1651,14 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hk_count = 0;
         return 0;
     } else if (msg == WM_DESTROY) {
+        KillTimer(hwnd, ID_TRAY_WATCHDOG);
         NOTIFYICONDATAW nid;
         memset(&nid, 0, sizeof(nid));
         nid.cbSize = sizeof(nid);
         nid.hWnd = hwnd;
         nid.uID = 1;
         Shell_NotifyIconW(NIM_DELETE, &nid);
+        g_tray_icon_added = 0;
         if (g_tray_icon) {
             DestroyIcon(g_tray_icon);
             g_tray_icon = NULL;
@@ -1655,7 +1688,11 @@ static DWORD WINAPI tray_thread_fn(LPVOID param) {
     int icon_px = GetSystemMetrics(SM_CXSMICON);
     if (icon_px < 16) icon_px = 16;
     g_tray_icon = load_giga_icon_size(icon_px);
+    g_tray_icon_added = 0;
     apply_tray_icon(hwnd, NIM_ADD);
+    // 5-second self-healing watchdog: guarantees tray icon appears after slow Windows logon
+    // and auto-recovers if Windows Shell/Explorer ever drops the notification icon!
+    SetTimer(hwnd, ID_TRAY_WATCHDOG, 5000, NULL);
 
     if (g_tray_ready_ev) SetEvent(g_tray_ready_ev);
 
@@ -1931,7 +1968,7 @@ int32_t giga_win_tray_start(void) {
     if (!g_ev_cs_init) { InitializeCriticalSection(&g_ev_cs); g_ev_cs_init = 1; }
     if (!g_tray_ev) g_tray_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!g_tray_ready_ev) g_tray_ready_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_tray_thread = CreateThread(NULL, 32768, tray_thread_fn, NULL, 0, NULL);
+    g_tray_thread = CreateThread(NULL, 65536, tray_thread_fn, NULL, 0, NULL);
     if (g_tray_ready_ev) WaitForSingleObject(g_tray_ready_ev, 500);
     return g_tray_hwnd ? 1 : 0;
 }
