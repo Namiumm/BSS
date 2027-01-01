@@ -527,25 +527,57 @@ int32_t giga_os_enum_sessions(BssAudioSessionInfo *out, int32_t max_count) {
 }
 
 // =========================================================================
-// WinRT AudioPolicyConfig Per-App Endpoint Routing
+// WinRT AudioPolicyConfig Per-App Endpoint Routing (Lazy combase.dll load — zero startup DLL!)
 // =========================================================================
+typedef HRESULT (WINAPI *PFN_RoInitialize)(RO_INIT_TYPE);
+typedef void    (WINAPI *PFN_RoUninitialize)(void);
+typedef HRESULT (WINAPI *PFN_RoGetActivationFactory)(HSTRING, REFIID, void **);
+typedef HRESULT (WINAPI *PFN_WindowsCreateString)(PCNZWCH, UINT32, HSTRING *);
+typedef HRESULT (WINAPI *PFN_WindowsDeleteString)(HSTRING);
+
+static PFN_RoInitialize           g_pRoInitialize = NULL;
+static PFN_RoUninitialize         g_pRoUninitialize = NULL;
+static PFN_RoGetActivationFactory g_pRoGetActivationFactory = NULL;
+static PFN_WindowsCreateString    g_pWindowsCreateString = NULL;
+static PFN_WindowsDeleteString    g_pWindowsDeleteString = NULL;
+static volatile LONG              g_winrt_init = 0;
+
+static int ensure_winrt_procs(void) {
+    if (InterlockedCompareExchange(&g_winrt_init, 0, 0) == 2) return g_pRoInitialize != NULL;
+    if (InterlockedCompareExchange(&g_winrt_init, 1, 0) == 0) {
+        HMODULE h = LoadLibraryW(L"combase.dll");
+        if (h) {
+            g_pRoInitialize = (PFN_RoInitialize)GetProcAddress(h, "RoInitialize");
+            g_pRoUninitialize = (PFN_RoUninitialize)GetProcAddress(h, "RoUninitialize");
+            g_pRoGetActivationFactory = (PFN_RoGetActivationFactory)GetProcAddress(h, "RoGetActivationFactory");
+            g_pWindowsCreateString = (PFN_WindowsCreateString)GetProcAddress(h, "WindowsCreateString");
+            g_pWindowsDeleteString = (PFN_WindowsDeleteString)GetProcAddress(h, "WindowsDeleteString");
+        }
+        InterlockedExchange(&g_winrt_init, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_winrt_init, 2, 2) != 2) Sleep(0);
+    }
+    return g_pRoInitialize && g_pRoUninitialize && g_pRoGetActivationFactory && g_pWindowsCreateString && g_pWindowsDeleteString;
+}
+
 static IAudioPolicyConfigC *open_audio_policy_factory(void) {
+    if (!ensure_winrt_procs()) return NULL;
     const wchar_t *cls = L"Windows.Media.Internal.AudioPolicyConfig";
     HSTRING hcls = NULL;
-    if (FAILED(WindowsCreateString(cls, (UINT32)wcslen(cls), &hcls)) || !hcls) return NULL;
+    if (FAILED(g_pWindowsCreateString(cls, (UINT32)wcslen(cls), &hcls)) || !hcls) return NULL;
     IAudioPolicyConfigC *fac = NULL;
-    HRESULT hr = RoGetActivationFactory(hcls, &G_IID_AudioPolicyWin11, (void **)&fac);
+    HRESULT hr = g_pRoGetActivationFactory(hcls, &G_IID_AudioPolicyWin11, (void **)&fac);
     if (FAILED(hr) || !fac) {
-        hr = RoGetActivationFactory(hcls, &G_IID_AudioPolicyWin10, (void **)&fac);
+        hr = g_pRoGetActivationFactory(hcls, &G_IID_AudioPolicyWin10, (void **)&fac);
     }
-    WindowsDeleteString(hcls);
+    g_pWindowsDeleteString(hcls);
     return SUCCEEDED(hr) ? fac : NULL;
 }
 
 int32_t giga_os_route_process_to_endpoint(uint32_t pid, const wchar_t *ep_id) {
-    if (pid == 0) return 0;
+    if (pid == 0 || !ensure_winrt_procs()) return 0;
     ensure_route_cs();
-    HRESULT hr_ro = RoInitialize(RO_INIT_MULTITHREADED);
+    HRESULT hr_ro = g_pRoInitialize(RO_INIT_MULTITHREADED);
     IAudioPolicyConfigC *fac = open_audio_policy_factory();
     int32_t ok = 0;
     if (fac) {
@@ -554,11 +586,11 @@ int32_t giga_os_route_process_to_endpoint(uint32_t pid, const wchar_t *ep_id) {
             wchar_t full[512];
             _snwprintf(full, 512, L"\\\\?\\SWD#MMDEVAPI#%ls#{e6327cad-dcec-4949-ae8a-991e976a79d2}", ep_id);
             full[511] = L'\0';
-            WindowsCreateString(full, (UINT32)wcslen(full), &hdev);
+            g_pWindowsCreateString(full, (UINT32)wcslen(full), &hdev);
         }
         HRESULT hr1 = fac->lpVtbl->SetPersistedDefaultAudioEndpoint(fac, pid, eRender, eConsole, hdev);
         HRESULT hr2 = fac->lpVtbl->SetPersistedDefaultAudioEndpoint(fac, pid, eRender, eMultimedia, hdev);
-        if (hdev) WindowsDeleteString(hdev);
+        if (hdev) g_pWindowsDeleteString(hdev);
         fac->lpVtbl->Release(fac);
         if (SUCCEEDED(hr1) || SUCCEEDED(hr2)) {
             ok = 1;
@@ -575,13 +607,14 @@ int32_t giga_os_route_process_to_endpoint(uint32_t pid, const wchar_t *ep_id) {
             }
         }
     }
-    if (SUCCEEDED(hr_ro)) RoUninitialize();
+    if (SUCCEEDED(hr_ro)) g_pRoUninitialize();
     return ok;
 }
 
 int32_t giga_os_restore_all_routes(void) {
+    if (!ensure_winrt_procs()) return 0;
     ensure_route_cs();
-    HRESULT hr_ro = RoInitialize(RO_INIT_MULTITHREADED);
+    HRESULT hr_ro = g_pRoInitialize(RO_INIT_MULTITHREADED);
     IAudioPolicyConfigC *fac = open_audio_policy_factory();
     int32_t ok = 0;
     if (fac) {
@@ -596,7 +629,7 @@ int32_t giga_os_restore_all_routes(void) {
         fac->lpVtbl->Release(fac);
         ok = 1;
     }
-    if (SUCCEEDED(hr_ro)) RoUninitialize();
+    if (SUCCEEDED(hr_ro)) g_pRoUninitialize();
     return ok;
 }
 
@@ -759,9 +792,14 @@ int32_t giga_os_set_sidetone_muted_w(const wchar_t *ep_id, int32_t muted) {
 }
 
 // =========================================================================
-// Media Foundation Compressed Audio Decoder (MP3 / OGG / FLAC / M4A / WAV)
+// Media Foundation Compressed Audio Decoder (Lazy MFPlat/MFReadWrite load — zero startup DLL!)
 // Returns number of interleaved stereo float32 samples written (frames * 2).
 // =========================================================================
+typedef HRESULT (STDAPICALLTYPE *PFN_MFStartup)(ULONG, DWORD);
+typedef HRESULT (STDAPICALLTYPE *PFN_MFShutdown)(void);
+typedef HRESULT (STDAPICALLTYPE *PFN_MFCreateMediaType)(IMFMediaType **);
+typedef HRESULT (STDAPICALLTYPE *PFN_MFCreateSourceReaderFromURL)(LPCWSTR, IMFAttributes *, IMFSourceReader **);
+
 int32_t giga_os_mf_decode_file(
     const uint8_t *path_utf8, uint64_t path_len,
     float *out_pcm, uint64_t max_floats, int32_t *out_sr
@@ -772,8 +810,28 @@ int32_t giga_os_mf_decode_file(
     giga_utf8_to_wide(path_utf8, path_len, wpath, 1024);
     if (!wpath[0]) return 0;
 
+    static HMODULE h_mfplat = NULL;
+    static HMODULE h_mfrw = NULL;
+    static PFN_MFStartup pMFStartup = NULL;
+    static PFN_MFShutdown pMFShutdown = NULL;
+    static PFN_MFCreateMediaType pMFCreateMediaType = NULL;
+    static PFN_MFCreateSourceReaderFromURL pMFCreateSourceReaderFromURL = NULL;
+    if (!pMFStartup) {
+        h_mfplat = LoadLibraryW(L"MFPlat.dll");
+        h_mfrw = LoadLibraryW(L"MFReadWrite.dll");
+        if (h_mfplat) {
+            pMFStartup = (PFN_MFStartup)GetProcAddress(h_mfplat, "MFStartup");
+            pMFShutdown = (PFN_MFShutdown)GetProcAddress(h_mfplat, "MFShutdown");
+            pMFCreateMediaType = (PFN_MFCreateMediaType)GetProcAddress(h_mfplat, "MFCreateMediaType");
+        }
+        if (h_mfrw) {
+            pMFCreateSourceReaderFromURL = (PFN_MFCreateSourceReaderFromURL)GetProcAddress(h_mfrw, "MFCreateSourceReaderFromURL");
+        }
+    }
+    if (!pMFStartup || !pMFShutdown || !pMFCreateMediaType || !pMFCreateSourceReaderFromURL) return 0;
+
     HRESULT hr_com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    HRESULT hr_mf = MFStartup(MF_VERSION, MFSTARTUP_LITE);
+    HRESULT hr_mf = pMFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (FAILED(hr_mf)) {
         if (SUCCEEDED(hr_com)) CoUninitialize();
         return 0;
@@ -782,9 +840,9 @@ int32_t giga_os_mf_decode_file(
     IMFSourceReader *reader = NULL;
     uint64_t written = 0;
 
-    if (SUCCEEDED(MFCreateSourceReaderFromURL(wpath, NULL, &reader)) && reader) {
+    if (SUCCEEDED(pMFCreateSourceReaderFromURL(wpath, NULL, &reader)) && reader) {
         IMFMediaType *req = NULL;
-        if (SUCCEEDED(MFCreateMediaType(&req)) && req) {
+        if (SUCCEEDED(pMFCreateMediaType(&req)) && req) {
             IMFMediaType_SetGUID(req, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
             IMFMediaType_SetGUID(req, &MF_MT_SUBTYPE, &MFAudioFormat_Float);
             IMFSourceReader_SetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, req);
@@ -833,7 +891,7 @@ int32_t giga_os_mf_decode_file(
         IMFSourceReader_Release(reader);
     }
 
-    MFShutdown();
+    pMFShutdown();
     if (SUCCEEDED(hr_com)) CoUninitialize();
     return (int32_t)written;
 }

@@ -10,12 +10,14 @@ priv const DN_FFT_SIZE: u64 = 512
 priv const DN_HOP: u64 = 256
 priv const DN_BINS: u64 = 257
 
-/// Reusable precomputed Radix-2 Cooley-Tukey FFT plan (zero sin/cos inside real-time loop).
+/// Reusable precomputed Radix-2 Cooley-Tukey FFT plan with contiguous stage-packed AVX2 twiddles.
 pub struct Radix2FftPlan {
     pub size: u64
     pub bit_rev: Vec<u32>
     pub tw_re: Vec<f32>
     pub tw_im: Vec<f32>
+    pub stage_tw_re: Vec<f32>
+    pub stage_tw_im: Vec<f32>
 }
 
 pub fn fft_plan_new(size: u64) -> Radix2FftPlan {
@@ -40,10 +42,22 @@ pub fn fft_plan_new(size: u64) -> Radix2FftPlan {
         tw_re[k] = std.f64.cos(ang).to_f32()
         tw_im[k] = std.f64.sin(ang).to_f32()
     }
-    Radix2FftPlan { size: n, bit_rev, tw_re, tw_im }
+    // Contiguous stage-packed twiddles: stage of half-size h starts at offset h (total n floats)
+    let stage_tw_re = Vec.filled<f32>(n, 1.0)
+    let stage_tw_im = Vec.filled<f32>(n, 0.0)
+    let h: u64 = 1
+    while h < n {
+        let step = n / (h * 2)
+        for k in 0u64..h {
+            stage_tw_re[h + k] = tw_re[k * step]
+            stage_tw_im[h + k] = tw_im[k * step]
+        }
+        h = h << 1u64
+    }
+    Radix2FftPlan { size: n, bit_rev, tw_re, tw_im, stage_tw_re, stage_tw_im }
 }
 
-/// Iterative in-place Radix-2 FFT (forward when `inverse == false`, unscaled IFFT when `inverse == true`).
+/// Iterative in-place AVX2-vectorized Radix-2 FFT (forward when `inverse == false`, scaled IFFT when `inverse == true`).
 @overflow(wrap)
 pub fn fft_exec(plan: Radix2FftPlan, mut re: [f32], mut im: [f32], inverse: bool) {
     let n = plan.size
@@ -59,35 +73,85 @@ pub fn fft_exec(plan: Radix2FftPlan, mut re: [f32], mut im: [f32], inverse: bool
             im[j] = ti
         }
     }
+
+    // Stage 1 (len = 2, half = 1): twiddle is always (1, 0) — zero multiplies!
+    let i0: u64 = 0
+    while i0 < n {
+        let ur = re[i0]
+        let ui = im[i0]
+        let vr = re[i0 + 1]
+        let vi = im[i0 + 1]
+        re[i0] = ur + vr
+        im[i0] = ui + vi
+        re[i0 + 1] = ur - vr
+        im[i0 + 1] = ui - vi
+        i0 += 2
+    }
+
     let sign: f32 = if inverse { -1.0 } else { 1.0 }
-    let len: u64 = 2
+    let v_sign = std.simd.f32x8.splat(sign)
+    let len: u64 = 4
     while len <= n {
         let half = len >> 1u64
-        let tw_step = n / len
-        let i: u64 = 0
-        while i < n {
-            for k in 0u64..half {
-                let tw_idx = k * tw_step
-                let wr = plan.tw_re[tw_idx]
-                let wi = plan.tw_im[tw_idx] * sign
-                let u = i + k
-                let v = u + half
-                let tr = re[v] * wr - im[v] * wi
-                let ti = re[v] * wi + im[v] * wr
-                re[v] = re[u] - tr
-                im[v] = im[u] - ti
-                re[u] = re[u] + tr
-                im[u] = im[u] + ti
+        if half >= 8 {
+            // AVX2 8-wide SIMD FMA butterflies reading contiguous stage_tw_re/im!
+            let i: u64 = 0
+            while i < n {
+                let k: u64 = 0
+                while k + 8 <= half {
+                    let tw_off = half + k
+                    let wr = std.simd.f32x8.load_slice(plan.stage_tw_re, tw_off)
+                    let wi = std.simd.f32x8.load_slice(plan.stage_tw_im, tw_off) * v_sign
+                    let u = i + k
+                    let v = u + half
+                    let ur = std.simd.f32x8.load_slice(re, u)
+                    let ui = std.simd.f32x8.load_slice(im, u)
+                    let vr = std.simd.f32x8.load_slice(re, v)
+                    let vi = std.simd.f32x8.load_slice(im, v)
+                    let tr = vr * wr - vi * wi
+                    let ti = vr * wi + vi * wr
+                    std.simd.f32x8.store_slice(ur + tr, mut re, u)
+                    std.simd.f32x8.store_slice(ui + ti, mut im, u)
+                    std.simd.f32x8.store_slice(ur - tr, mut re, v)
+                    std.simd.f32x8.store_slice(ui - ti, mut im, v)
+                    k += 8
+                }
+                i += len
             }
-            i += len
+        } else {
+            let i: u64 = 0
+            while i < n {
+                for k in 0u64..half {
+                    let wr = plan.stage_tw_re[half + k]
+                    let wi = plan.stage_tw_im[half + k] * sign
+                    let u = i + k
+                    let v = u + half
+                    let tr = re[v] * wr - im[v] * wi
+                    let ti = re[v] * wi + im[v] * wr
+                    re[v] = re[u] - tr
+                    im[v] = im[u] - ti
+                    re[u] = re[u] + tr
+                    im[u] = im[u] + ti
+                }
+                i += len
+            }
         }
         len = len << 1u64
     }
+
     if inverse {
         let inv_n: f32 = 1.0 / n.to_f32()
-        for i in 0u64..n {
+        let v_inv = std.simd.f32x8.splat(inv_n)
+        let i: u64 = 0
+        while i + 8 <= n {
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(re, i) * v_inv, mut re, i)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(im, i) * v_inv, mut im, i)
+            i += 8
+        }
+        while i < n {
             re[i] = re[i] * inv_n
             im[i] = im[i] * inv_n
+            i += 1
         }
     }
 }
@@ -204,9 +268,14 @@ pub fn denoiser_set_prefer_mono(mut dn: VoiceDenoiser, prefer: bool) {
 /// Processes one 512-pt STFT hop on `in_fifo_l`, updating `noise_psd` and overlapping into `ola_l`.
 @overflow(wrap)
 priv fn denoiser_step_hop_mono(mut dn: VoiceDenoiser, strength: f32) {
-    for i in 0u64..DN_FFT_SIZE {
-        dn.fft_re[i] = sanitize_f32(dn.in_fifo_l[i]) * dn.window[i]
-        dn.fft_im[i] = 0.0
+    let v_zero = std.simd.f32x8.splat(0.0)
+    let wi_i: u64 = 0
+    while wi_i + 8 <= DN_FFT_SIZE {
+        let vx = std.simd.f32x8.load_slice(dn.in_fifo_l, wi_i)
+        let vw = std.simd.f32x8.load_slice(dn.window, wi_i)
+        std.simd.f32x8.store_slice(vx * vw, mut dn.fft_re, wi_i)
+        std.simd.f32x8.store_slice(v_zero, mut dn.fft_im, wi_i)
+        wi_i += 8
     }
     fft_exec(dn.plan, mut dn.fft_re, mut dn.fft_im, false)
 
@@ -278,9 +347,11 @@ priv fn denoiser_step_hop_mono(mut dn: VoiceDenoiser, strength: f32) {
             wiener
         }
         let target_g = clamp_f32(speech_boost, gain_floor, 1.0)
-        // Log-domain strength scaling (no linear hiss floor leak!)
-        let mixed_g = if strength <= 0.01 {
+        // Log-domain strength scaling (fast-path skips log2/exp2 when target_g ~= 1.0!)
+        let mixed_g = if strength <= 0.01 || target_g >= 0.999 {
             1.0
+        } else if strength >= 0.999 {
+            target_g
         } else {
             let g_db = fast_lin_to_db(target_g) * strength
             clamp_f32(fast_db_to_lin(g_db), gain_floor, 1.0)
@@ -301,29 +372,38 @@ priv fn denoiser_step_hop_mono(mut dn: VoiceDenoiser, strength: f32) {
 
     fft_exec(dn.plan, mut dn.fft_re, mut dn.fft_im, true)
 
-    // Overlap-add into output ring
+    // Overlap-add into output ring (AVX2 8-wide — DN_HOP=256 divides 4096 evenly so 8-wide stores never wrap!)
     let mask: u64 = 4095
-    for i in 0u64..DN_HOP {
-        let s = sanitize_f32(dn.ola_l[i] + dn.fft_re[i] * dn.window[i])
-        dn.out_fifo_l[dn.out_write & mask] = s
-        dn.out_fifo_r[dn.out_write & mask] = s
-        dn.out_write += 1
-        dn.ola_l[i] = dn.ola_l[i + DN_HOP] + dn.fft_re[i + DN_HOP] * dn.window[i + DN_HOP]
-        dn.ola_l[i + DN_HOP] = 0.0
+    let ow = dn.out_write
+    let oi: u64 = 0
+    while oi + 8 <= DN_HOP {
+        let v_ola0 = std.simd.f32x8.load_slice(dn.ola_l, oi)
+        let v_re0  = std.simd.f32x8.load_slice(dn.fft_re, oi)
+        let v_w0   = std.simd.f32x8.load_slice(dn.window, oi)
+        let v_out  = v_ola0 + v_re0 * v_w0
+        let pos = ow & mask
+        std.simd.f32x8.store_slice(v_out, mut dn.out_fifo_l, pos)
+        std.simd.f32x8.store_slice(v_out, mut dn.out_fifo_r, pos)
+        ow += 8
+        let v_ola1 = std.simd.f32x8.load_slice(dn.ola_l, oi + DN_HOP)
+        let v_re1  = std.simd.f32x8.load_slice(dn.fft_re, oi + DN_HOP)
+        let v_w1   = std.simd.f32x8.load_slice(dn.window, oi + DN_HOP)
+        std.simd.f32x8.store_slice(v_ola1 + v_re1 * v_w1, mut dn.ola_l, oi)
+        std.simd.f32x8.store_slice(v_zero, mut dn.ola_l, oi + DN_HOP)
+        // Shift analysis input FIFO left by hop in same pass
+        let v_in = std.simd.f32x8.load_slice(dn.in_fifo_l, oi + DN_HOP)
+        std.simd.f32x8.store_slice(v_in, mut dn.in_fifo_l, oi)
+        oi += 8
     }
-    // Shift analysis input FIFO left by hop
-    for i in 0u64..DN_HOP {
-        dn.in_fifo_l[i] = dn.in_fifo_l[i + DN_HOP]
-    }
+    dn.out_write = ow
     dn.in_fill = DN_HOP
 }
 
-/// Core 48 kHz denoiser block (zero heap allocs).
+/// Core 48 kHz denoiser block (zero heap allocs; caller already sanitized `buf`).
 @overflow(wrap)
 priv fn denoiser_process_48k(mut dn: VoiceDenoiser, mut buf: [f32], frames: u64, strength: f32) {
     let n = std.num.min(frames, buf.len() / 2)
     if n == 0 { return }
-    sanitize_block_f32(mut buf, n * 2)
 
     // Mono-Smart 1-sided XLR auto-detection: detect L-only or R-only without -6 dB loss!
     let pk_l: f32 = 0.0

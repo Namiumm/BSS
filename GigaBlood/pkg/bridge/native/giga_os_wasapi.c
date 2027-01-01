@@ -78,6 +78,66 @@ static inline float clamp_fin(float s) {
 }
 
 // =========================================================================
+// 0. Lazy-Loaded AVRT & MMDevAPI Entrypoints (Zero static avrt/mmdevapi DLL at boot!)
+// =========================================================================
+typedef HANDLE (WINAPI *PFN_AvSetMmThreadCharacteristicsW)(LPCWSTR, LPDWORD);
+typedef BOOL   (WINAPI *PFN_AvSetMmThreadPriority)(HANDLE, AVRT_PRIORITY);
+typedef BOOL   (WINAPI *PFN_AvRevertMmThreadCharacteristics)(HANDLE);
+typedef HRESULT (WINAPI *PFN_ActivateAudioInterfaceAsync)(
+    LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *,
+    IActivateAudioInterfaceAsyncOperation **);
+
+static PFN_AvSetMmThreadCharacteristicsW   g_pAvSet = NULL;
+static PFN_AvSetMmThreadPriority           g_pAvPrio = NULL;
+static PFN_AvRevertMmThreadCharacteristics g_pAvRev = NULL;
+static volatile LONG                       g_avrt_init = 0;
+
+static void ensure_avrt_procs(void) {
+    if (InterlockedCompareExchange(&g_avrt_init, 0, 0) == 2) return;
+    if (InterlockedCompareExchange(&g_avrt_init, 1, 0) == 0) {
+        HMODULE h = LoadLibraryW(L"avrt.dll");
+        if (h) {
+            g_pAvSet  = (PFN_AvSetMmThreadCharacteristicsW)GetProcAddress(h, "AvSetMmThreadCharacteristicsW");
+            g_pAvPrio = (PFN_AvSetMmThreadPriority)GetProcAddress(h, "AvSetMmThreadPriority");
+            g_pAvRev  = (PFN_AvRevertMmThreadCharacteristics)GetProcAddress(h, "AvRevertMmThreadCharacteristics");
+        }
+        InterlockedExchange(&g_avrt_init, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_avrt_init, 2, 2) != 2) Sleep(0);
+    }
+}
+
+HANDLE giga_avrt_enter(const wchar_t *task_name, DWORD *task_idx) {
+    ensure_avrt_procs();
+    return g_pAvSet ? g_pAvSet(task_name, task_idx) : NULL;
+}
+void giga_avrt_set_critical(HANDLE h) {
+    if (h && g_pAvPrio) g_pAvPrio(h, AVRT_PRIORITY_CRITICAL);
+}
+void giga_avrt_leave(HANDLE h) {
+    if (h && g_pAvRev) g_pAvRev(h);
+}
+
+static HRESULT lazy_activate_audio_interface_async(
+    LPCWSTR dev_path, REFIID riid, PROPVARIANT *params,
+    IActivateAudioInterfaceCompletionHandler *handler,
+    IActivateAudioInterfaceAsyncOperation **op
+) {
+    static PFN_ActivateAudioInterfaceAsync pfn = NULL;
+    static volatile LONG init = 0;
+    if (InterlockedCompareExchange(&init, 0, 0) != 2) {
+        if (InterlockedCompareExchange(&init, 1, 0) == 0) {
+            HMODULE h = LoadLibraryW(L"mmdevapi.dll");
+            if (h) pfn = (PFN_ActivateAudioInterfaceAsync)GetProcAddress(h, "ActivateAudioInterfaceAsync");
+            InterlockedExchange(&init, 2);
+        } else {
+            while (InterlockedCompareExchange(&init, 2, 2) != 2) Sleep(0);
+        }
+    }
+    return pfn ? pfn(dev_path, riid, params, handler, op) : E_NOTIMPL;
+}
+
+// =========================================================================
 // 1. Real-Time MMCSS Pro Audio Pacer for the Pure-Blood Mixer Thread
 // =========================================================================
 static LARGE_INTEGER g_qpf;
@@ -112,8 +172,8 @@ void giga_os_rt_enter(int32_t sample_rate, int32_t buffer_frames) {
     InterlockedExchange(&g_rt_xruns, 0);
 
     DWORD task_idx = 0;
-    g_rt_mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_idx);
-    if (g_rt_mmcss) AvSetMmThreadPriority(g_rt_mmcss, AVRT_PRIORITY_CRITICAL);
+    g_rt_mmcss = giga_avrt_enter(L"Pro Audio", &task_idx);
+    if (g_rt_mmcss) giga_avrt_set_critical(g_rt_mmcss);
 
     g_rt_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!g_rt_timer) g_rt_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
@@ -121,7 +181,7 @@ void giga_os_rt_enter(int32_t sample_rate, int32_t buffer_frames) {
 
 void giga_os_rt_leave(void) {
     if (g_rt_timer) { CloseHandle(g_rt_timer); g_rt_timer = NULL; }
-    if (g_rt_mmcss) { AvRevertMmThreadCharacteristics(g_rt_mmcss); g_rt_mmcss = NULL; }
+    if (g_rt_mmcss) { giga_avrt_leave(g_rt_mmcss); g_rt_mmcss = NULL; }
 }
 
 uint32_t giga_os_rt_wait_tick(int32_t is_active) {
@@ -241,8 +301,8 @@ static DWORD WINAPI render_thread_fn(LPVOID param) {
 
     HRESULT hr_com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     DWORD tidx = 0;
-    HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &tidx);
-    if (mmcss) AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_CRITICAL);
+    HANDLE mmcss = giga_avrt_enter(L"Pro Audio", &tidx);
+    if (mmcss) giga_avrt_set_critical(mmcss);
 
     IMMDeviceEnumerator *en = NULL;
     IMMDevice *dev = NULL;
@@ -449,7 +509,7 @@ static DWORD WINAPI render_thread_fn(LPVOID param) {
     if (en) IMMDeviceEnumerator_Release(en);
     if (mix_fmt) CoTaskMemFree(mix_fmt);
     if (ready_ev) CloseHandle(ready_ev);
-    if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+    if (mmcss) giga_avrt_leave(mmcss);
     if (SUCCEEDED(hr_com)) CoUninitialize();
     return 0;
 }
@@ -769,8 +829,8 @@ static DWORD WINAPI cap_thread_fn(LPVOID param) {
 
     HRESULT hr_com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     DWORD tidx = 0;
-    HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &tidx);
-    if (mmcss) AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_CRITICAL);
+    HANDLE mmcss = giga_avrt_enter(L"Pro Audio", &tidx);
+    if (mmcss) giga_avrt_set_critical(mmcss);
 
     IMMDeviceEnumerator *en = NULL;
     IMMDevice *dev = NULL;
@@ -805,7 +865,7 @@ static DWORD WINAPI cap_thread_fn(LPVOID param) {
             handler->hr_res = (LONG)E_FAIL;
 
             IActivateAudioInterfaceAsyncOperation *op = NULL;
-            hr = ActivateAudioInterfaceAsync(
+            hr = lazy_activate_audio_interface_async(
                 VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
                 &W_IID_IAudioClient, &pv,
                 (IActivateAudioInterfaceCompletionHandler *)handler, &op);
@@ -954,7 +1014,7 @@ static DWORD WINAPI cap_thread_fn(LPVOID param) {
     if (en) IMMDeviceEnumerator_Release(en);
     if (free_fmt && mix_fmt) CoTaskMemFree(mix_fmt);
     if (ready_ev) CloseHandle(ready_ev);
-    if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+    if (mmcss) giga_avrt_leave(mmcss);
     if (SUCCEEDED(hr_com)) CoUninitialize();
     return 0;
 }
@@ -1349,7 +1409,6 @@ int32_t giga_os_audio_init(int32_t sample_rate, int32_t buffer_frames) {
     if (!g_render_cs_init) { InitializeCriticalSection(&g_render_cs); g_render_cs_init = 1; }
     if (!g_cap_cs_init)    { InitializeCriticalSection(&g_cap_cs);    g_cap_cs_init = 1; }
     giga_os_dev_init();
-    giga_os_usb_start(g_engine_sr);
 
     InterlockedExchange(&g_disc_stop, 0);
     if (!g_disc_wake) g_disc_wake = CreateEventW(NULL, FALSE, FALSE, NULL);

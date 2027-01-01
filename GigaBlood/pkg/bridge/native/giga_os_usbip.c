@@ -7,10 +7,76 @@
 #define WIN32_LEAN_AND_MEAN
 #include "giga_os_internal.h"
 
-#include <avrt.h>
+#include <malloc.h>
 #include <wctype.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+// Lazy-loaded ws2_32.dll entrypoints (zero ws2_32.dll static import at process boot!)
+typedef int    (WSAAPI *PFN_WSAStartup)(WORD, LPWSADATA);
+typedef int    (WSAAPI *PFN_WSACleanup)(void);
+typedef SOCKET (WSAAPI *PFN_socket)(int, int, int);
+typedef int    (WSAAPI *PFN_setsockopt)(SOCKET, int, int, const char *, int);
+typedef int    (WSAAPI *PFN_bind)(SOCKET, const struct sockaddr *, int);
+typedef int    (WSAAPI *PFN_listen)(SOCKET, int);
+typedef SOCKET (WSAAPI *PFN_accept)(SOCKET, struct sockaddr *, int *);
+typedef int    (WSAAPI *PFN_recv)(SOCKET, char *, int, int);
+typedef int    (WSAAPI *PFN_send)(SOCKET, const char *, int, int);
+typedef int    (WSAAPI *PFN_closesocket)(SOCKET);
+typedef int    (WSAAPI *PFN_shutdown)(SOCKET, int);
+
+static PFN_WSAStartup  g_ws_WSAStartup  = NULL;
+static PFN_WSACleanup  g_ws_WSACleanup  = NULL;
+static PFN_socket      g_ws_socket      = NULL;
+static PFN_setsockopt  g_ws_setsockopt  = NULL;
+static PFN_bind        g_ws_bind        = NULL;
+static PFN_listen      g_ws_listen      = NULL;
+static PFN_accept      g_ws_accept      = NULL;
+static PFN_recv        g_ws_recv        = NULL;
+static PFN_send        g_ws_send        = NULL;
+static PFN_closesocket g_ws_closesocket = NULL;
+static PFN_shutdown    g_ws_shutdown    = NULL;
+static volatile LONG   g_ws_init        = 0;
+
+static int ensure_ws2_procs(void) {
+    if (InterlockedCompareExchange(&g_ws_init, 0, 0) == 2) return g_ws_socket != NULL;
+    if (InterlockedCompareExchange(&g_ws_init, 1, 0) == 0) {
+        HMODULE h = LoadLibraryW(L"ws2_32.dll");
+        if (h) {
+            g_ws_WSAStartup  = (PFN_WSAStartup)GetProcAddress(h, "WSAStartup");
+            g_ws_WSACleanup  = (PFN_WSACleanup)GetProcAddress(h, "WSACleanup");
+            g_ws_socket      = (PFN_socket)GetProcAddress(h, "socket");
+            g_ws_setsockopt  = (PFN_setsockopt)GetProcAddress(h, "setsockopt");
+            g_ws_bind        = (PFN_bind)GetProcAddress(h, "bind");
+            g_ws_listen      = (PFN_listen)GetProcAddress(h, "listen");
+            g_ws_accept      = (PFN_accept)GetProcAddress(h, "accept");
+            g_ws_recv        = (PFN_recv)GetProcAddress(h, "recv");
+            g_ws_send        = (PFN_send)GetProcAddress(h, "send");
+            g_ws_closesocket = (PFN_closesocket)GetProcAddress(h, "closesocket");
+            g_ws_shutdown    = (PFN_shutdown)GetProcAddress(h, "shutdown");
+        }
+        InterlockedExchange(&g_ws_init, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_ws_init, 2, 2) != 2) Sleep(0);
+    }
+    return g_ws_WSAStartup && g_ws_socket && g_ws_bind && g_ws_listen && g_ws_accept && g_ws_recv && g_ws_send && g_ws_closesocket;
+}
+
+#define WSAStartup  g_ws_WSAStartup
+#define WSACleanup  g_ws_WSACleanup
+#define socket      g_ws_socket
+#define setsockopt  g_ws_setsockopt
+#define bind        g_ws_bind
+#define listen      g_ws_listen
+#define accept      g_ws_accept
+#define recv        g_ws_recv
+#define send        g_ws_send
+#define closesocket g_ws_closesocket
+#define shutdown    g_ws_shutdown
+#define htons(x)    be16((uint16_t)(x))
+#define htonl(x)    be32((uint32_t)(x))
+#define AvSetMmThreadCharacteristicsW(t, i) giga_avrt_enter((t), (i))
+#define AvRevertMmThreadCharacteristics(h)  giga_avrt_leave((h))
 
 #define USBIP_PORT 32450
 #define USBIP_MAX_SLOTS 30
@@ -117,7 +183,7 @@ typedef struct {
     uint8_t          str2[128]; size_t str2_len;
     uint8_t          str3[128]; size_t str3_len;
 
-    GigaRing         ring;
+    GigaRing        *ring;
     GigaResampler    rs_mic;
     GigaResampler    rs_sink;
     int              sink_primed;
@@ -383,12 +449,12 @@ static PacerUrb pacer_heap_pop_locked(void) {
 static void slot_read_pcm16(UsbSlot *sl, uint8_t *out, uint32_t bytes, float *fbuf) {
     memset(out, 0, bytes);
     uint64_t frames = bytes / 4u;
-    if (frames == 0 || frames > 2048u) return;
+    if (!sl->ring || frames == 0 || frames > 2048u) return;
     if (InterlockedCompareExchange(&sl->usb_mute, 0, 0) != 0) {
-        giga_ring_discard(&sl->ring, frames);
+        giga_ring_discard(sl->ring, frames);
         return;
     }
-    uint64_t got = giga_ring_read(&sl->ring, fbuf, frames);
+    uint64_t got = giga_ring_read(sl->ring, fbuf, frames);
     if (got == 0) { sl->mic_fade_in = 1; return; }
     if (sl->mic_fade_in) {
         uint64_t fade = (got < 48u) ? got : 48u;
@@ -790,7 +856,7 @@ static DWORD WINAPI usb_client_thread_fn(LPVOID param) {
                         if (frames > 2048u) frames = 2048u;
                         const int16_t *in16 = (const int16_t *)(out_pay + rx_pkts[p].offset);
                         for (uint64_t k = 0; k < frames * 2u; k++) out_flt[k] = (float)in16[k] * inv;
-                        giga_ring_write(&slot->ring, out_flt, frames);
+                        if (slot->ring) giga_ring_write(slot->ring, out_flt, frames);
                     }
                 }
             }
@@ -1007,6 +1073,7 @@ int32_t giga_os_usb_start(int32_t sample_rate) {
     detach_all_stale_ports();
     Sleep(200);
 
+    if (!ensure_ws2_procs()) { InterlockedExchange(&g_usb_running, 0); return 0; }
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
 
@@ -1063,6 +1130,7 @@ void giga_os_usb_stop(void) {
     for (int i = 0; i < USBIP_MAX_SLOTS; i++) {
         if (g_slots[i].in_use) {
             DeleteCriticalSection(&g_slots[i].meta_cs);
+            if (g_slots[i].ring) { _aligned_free(g_slots[i].ring); g_slots[i].ring = NULL; }
             g_slots[i].in_use = 0;
         }
     }
@@ -1103,6 +1171,9 @@ static int32_t enable_slot_common(int is_sink, int32_t id, const wchar_t *name) 
             if (!g_slots[i].in_use) {
                 slot = &g_slots[i];
                 memset(slot, 0, sizeof(*slot));
+                slot->ring = (GigaRing *)_aligned_malloc(sizeof(GigaRing), 64);
+                if (!slot->ring) { slot = NULL; break; }
+                memset(slot->ring, 0, sizeof(GigaRing));
                 slot->in_use = 1;
                 slot->id = id;
                 slot->is_sink = is_sink;
@@ -1119,7 +1190,7 @@ static int32_t enable_slot_common(int is_sink, int32_t id, const wchar_t *name) 
                 slot->active = 1;
                 slot->sink_fade_in = 1;
                 slot->mic_fade_in = 1;
-                giga_ring_reset(&slot->ring);
+                giga_ring_reset(slot->ring);
                 giga_rs_reset(&slot->rs_mic, (double)g_usb_engine_sr, 48000.0);
                 giga_rs_reset(&slot->rs_sink, 48000.0, (double)g_usb_engine_sr);
                 build_slot_descriptors(slot);
@@ -1153,6 +1224,7 @@ static int32_t disable_slot_common(int is_sink, int32_t id) {
             }
             g_slots[i].in_use = 0;
             DeleteCriticalSection(&g_slots[i].meta_cs);
+            if (g_slots[i].ring) { _aligned_free(g_slots[i].ring); g_slots[i].ring = NULL; }
             break;
         }
     }
@@ -1183,15 +1255,15 @@ void giga_os_usb_mic_push(int32_t mix_id, const float *stereo, uint64_t frames) 
     if (!stereo || frames == 0 || InterlockedCompareExchange(&g_usb_running, 0, 0) == 0) return;
     for (int i = 0; i < 15; i++) {
         UsbSlot *sl = &g_slots[i];
-        if (!sl->in_use || sl->id != mix_id) continue;
+        if (!sl->in_use || !sl->ring || sl->id != mix_id) continue;
         if (InterlockedCompareExchange(&sl->attached, 0, 0) == 0) return;
         if (InterlockedCompareExchange(&sl->alt1, 0, 0) == 0) return; // Zero-cost skip when no app captures!
         if (giga_rs_is_bypass(&sl->rs_mic)) {
-            if (giga_ring_avail_write(&sl->ring) >= frames) giga_ring_write(&sl->ring, stereo, frames);
+            if (giga_ring_avail_write(sl->ring) >= frames) giga_ring_write(sl->ring, stereo, frames);
         } else {
             float tmp[2048 * 2];
             uint64_t n = giga_rs_process(&sl->rs_mic, stereo, frames, tmp, 2048u);
-            if (n > 0 && giga_ring_avail_write(&sl->ring) >= n) giga_ring_write(&sl->ring, tmp, n);
+            if (n > 0 && giga_ring_avail_write(sl->ring) >= n) giga_ring_write(sl->ring, tmp, n);
         }
         return;
     }
@@ -1201,8 +1273,8 @@ int32_t giga_os_usb_ch_pull(int32_t ch_id, float *out_stereo, uint64_t frames) {
     if (!out_stereo || frames == 0 || InterlockedCompareExchange(&g_usb_running, 0, 0) == 0) return 0;
     for (int i = 15; i < 30; i++) {
         UsbSlot *sl = &g_slots[i];
-        if (!sl->in_use || sl->id != ch_id) continue;
-        uint64_t avail = giga_ring_avail_read(&sl->ring);
+        if (!sl->in_use || !sl->ring || sl->id != ch_id) continue;
+        uint64_t avail = giga_ring_avail_read(sl->ring);
         if (avail == 0) { sl->sink_primed = 0; sl->sink_fade_in = 1; return 0; }
         uint64_t target = 384u; // 8 ms USB ISO cushion
         if (!sl->sink_primed) {
@@ -1211,9 +1283,9 @@ int32_t giga_os_usb_ch_pull(int32_t ch_id, float *out_stereo, uint64_t frames) {
             sl->sink_fade_in = 1;
         }
         if (avail > 2048u) {
-            giga_ring_discard(&sl->ring, avail - target);
+            giga_ring_discard(sl->ring, avail - target);
         }
-        uint64_t got = giga_ring_read(&sl->ring, out_stereo, frames);
+        uint64_t got = giga_ring_read(sl->ring, out_stereo, frames);
         if (got == 0) { sl->sink_primed = 0; sl->sink_fade_in = 1; return 0; }
         if (sl->sink_fade_in) {
             uint64_t fade = (got < 48u) ? got : 48u;

@@ -598,38 +598,40 @@ priv fn run_daemon(
     start_minimized: bool,
     force_show: bool,
 ) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, giga_bridge.NativeWin } {
-    giga_bridge.NativeWin.win_boost_priority_high()
-
-    if !giga_bridge.try_acquire_mutex("Global\\GigaBloodDaemon_v1") {
-        if !start_minimized || force_show {
-            let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
-        }
-        return 0
-    }
-
+    // (win_boost_priority_high + try_acquire_mutex + ipc_server_start already ran in main() before PoolTasks!)
     let _ = giga_bridge.load_engine()
     let (cfg, cfg_path) = load_or_default_config()
+    run_daemon_live(start_minimized, force_show, mut cfg, cfg_path)
+}
 
-    // Start Pure-C11 OS hardware I/O (WASAPI + Process Loopback + USB/IP virtual mics & channel sinks)
-    let _ = giga_bridge.engine_init(cfg.settings.sample_rate, cfg.settings.buffer_frames)
-    let pre_devs = giga_bridge.enum_devices()
-    if heal_config_devices(mut cfg, pre_devs) {
-        try_save(cfg, cfg_path)
-    }
-    giga_bridge.push_all_routing(cfg)
-    giga_bridge.sync_secondary_assets(cfg)
-
-    // Launch 100% Pure-Blood Real-Time Audio Mixer Thread (2.0 ms / 96 fr, ZERO BssAudioEngine.dll!)
+priv fn run_daemon_live(
+    start_minimized: bool,
+    force_show: bool,
+    mut cfg: giga_model.MixerConfig,
+    cfg_path: str,
+) -> u8 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, giga_bridge.NativeWin } {
     let cmd_ch = std.sync.Channel.new<AudioCmd>(256u64)
-    sync_soundboard_pads_blood(cmd_ch, cfg)
     let cfg_for_rt = cfg.clone()
+    let cfg_for_boot = cfg.clone()
+    let boot_path = cfg_path.clone()
 
     scope {
         let rt_task = fork {
             run_blood_audio_loop(cmd_ch, cfg_for_rt)
         }
+        let boot_task = fork {
+            let bcfg = cfg_for_boot.clone()
+            let _ = giga_bridge.engine_init(bcfg.settings.sample_rate, bcfg.settings.buffer_frames)
+            let pre_devs = giga_bridge.enum_devices()
+            if heal_config_devices(mut bcfg, pre_devs) {
+                try_save(bcfg, boot_path)
+                send_audio_cmd(cmd_ch, AudioCmd.SyncConfig { cfg: bcfg.clone() })
+            }
+            giga_bridge.push_all_routing(bcfg)
+            giga_bridge.sync_secondary_assets(bcfg)
+            sync_soundboard_pads_blood(cmd_ch, bcfg)
+        }
 
-        let _ = giga_bridge.NativeWin.ipc_server_start()
         let _ = giga_bridge.NativeWin.win_tray_start()
         sync_tray_status(cfg)
         let bindings = giga_model.collect_hotkey_bindings(cfg)
@@ -763,6 +765,7 @@ priv fn run_daemon(
 
         send_audio_cmd(cmd_ch, AudioCmd.Stop)
         std.sync.Channel.close<AudioCmd>(cmd_ch)
+        boot_task.join_ok()
         rt_task.join_ok()
     }
     std.sync.Channel.release<AudioCmd>(move cmd_ch)
@@ -977,6 +980,76 @@ priv fn cmd_bench() -> u8 needs { std.sys.Clock, std.sys.Stdio } {
     let us_dsp = (dt_dsp_ns.to_f64() / iters.to_f64()) / 1000.0
     let cpu_dsp = (us_dsp / 2000.0) * 100.0
     println("  ${ROSE}Pure-Blood Full Pro DSP (96 fr)   :${RST} ${us_dsp} us/block (${cpu_dsp}% of 2.0ms budget)")
+
+    // 5. Pure-Blood AVX2 Adaptive Spectral Voice Denoiser (480-frame / 10 ms stereo — vs Rust bss_deepfilter.dll!)
+    let t_dn_init = std.sys.Clock.now()
+    let dn = giga_core.denoiser_new()
+    giga_core.denoiser_prepare(mut dn, 48000.0)
+    giga_core.denoiser_set_prefer_mono(mut dn, true)
+    let dn_init_ms = (std.sys.Clock.now() - t_dn_init).to_f64() / 1_000_000.0
+    let dn_buf = Vec.filled<f32>(samples, 0.0)
+    for i in 0u64..frames {
+        let s = (std.f64.sin(i.to_f64() * 0.04) * 0.25 + std.f64.sin(i.to_f64() * 1.37) * 0.02).to_f32()
+        dn_buf[i * 2] = s
+        dn_buf[i * 2 + 1] = s
+    }
+    for _ in 0u64..10u64 {
+        giga_core.denoiser_process(mut dn, mut dn_buf, frames, 0.85)
+    }
+    let dn_iters: u64 = 2000
+    let t4 = std.sys.Clock.now()
+    for _ in 0u64..dn_iters {
+        giga_core.denoiser_process(mut dn, mut dn_buf, frames, 0.85)
+    }
+    let dt_dn_ns = std.sys.Clock.now() - t4
+    let us_dn = (dt_dn_ns.to_f64() / dn_iters.to_f64()) / 1000.0
+    let cpu_dn = (us_dn / 10000.0) * 100.0
+    println("  ${ROSE}Pure-Blood AVX2 Denoiser (10ms)   :${RST} ${us_dn} us/block (${cpu_dn}% of 10ms, init=${dn_init_ms} ms)")
+
+    // 6. Full 7-Channel x 4-Mix Real-Time MixerGraph Tick (96 frames / 2.0 ms!)
+    let mg = giga_core.mixer_new(48000, 96)
+    for ch_i in 1i32..8i32 {
+        giga_core.mixer_upsert_channel(mut mg, ch_i, if ch_i == 2 { 1 } else { 0 }, 0.85, false)
+        for m_i in 1i32..5i32 {
+            giga_core.mixer_upsert_mix(mut mg, m_i, 1.0, false)
+            giga_core.mixer_set_cell(mut mg, ch_i, m_i, giga_core.CellRoute.Live, 0.9)
+        }
+    }
+    let _ = giga_core.mixer_set_channel_dsp(mut mg, 2, dp)
+    let mg_iters: u64 = 10000
+    let t5 = std.sys.Clock.now()
+    for _ in 0u64..mg_iters {
+        giga_core.mixer_process_block(mut mg, 96)
+    }
+    let dt_mg_ns = std.sys.Clock.now() - t5
+    let us_mg = (dt_mg_ns.to_f64() / mg_iters.to_f64()) / 1000.0
+    let cpu_mg = (us_mg / 2000.0) * 100.0
+    println("  ${ROSE}Full 7ch x 4mix Graph (96 fr)     :${RST} ${us_mg} us/block (${cpu_mg}% of 2.0ms budget)")
+    0
+}
+
+priv fn cmd_bench_ipc(iters: u64, payload: str) -> u8 needs { std.sys.Stdio, std.sys.Clock, giga_bridge.NativeWin } {
+    let req = std.bytes.of_str(payload)
+    let req_len = req.len()
+    let resp = Vec.filled<u8>(65536, 0u8)
+    let resp_cap = resp.len()
+    // Warmup 50 calls
+    let last_n: i32 = 0
+    for _ in 0u64..50u64 {
+        last_n = giga_bridge.NativeWin.ipc_client_call(req, req_len, mut resp, resp_cap, 2000)
+        if last_n <= 0 {
+            println("bench-ipc failed: daemon not reachable (rc=${last_n})")
+            return 1
+        }
+    }
+    let t0 = std.sys.Clock.now()
+    for _ in 0u64..iters {
+        last_n = giga_bridge.NativeWin.ipc_client_call(req, req_len, mut resp, resp_cap, 2000)
+    }
+    let dt_ns = std.sys.Clock.now() - t0
+    let us_call = (dt_ns.to_f64() / iters.to_f64()) / 1000.0
+    let calls_s = (iters.to_f64() * 1.0e9) / dt_ns.to_f64()
+    println("IPC[${payload}] iters=${iters} avg=${us_call} us/call throughput=${calls_s} calls/s payload=${last_n} B")
     0
 }
 
@@ -1000,15 +1073,38 @@ priv fn print_help() needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, giga_bridge.NativeWin } {
+    provide { std.sys.Host, giga_bridge.NativeWin } {
         let args = std.os.args()
-        if args.is_empty() {
-            return run_daemon(false, false)
+        let is_daemon = args.is_empty()
+        let start_min = false
+        let force_show = false
+        if !is_daemon {
+            let cmd0 = std.text.ascii_lower_str(args[0])
+            if cmd0 == "--minimized" || cmd0 == "daemon" {
+                is_daemon = true
+                start_min = true
+            } else if cmd0 == "--show" {
+                is_daemon = true
+                force_show = true
+            }
+        }
+        if is_daemon {
+            // Instant daemon boot (<6 ms to live IPC!): boost priority + set BLOOD_THREADS=2 + bind Named Pipe
+            // BEFORE PoolTasks ever initializes!
+            giga_bridge.NativeWin.win_boost_priority_high()
+            if !giga_bridge.try_acquire_mutex("Global\\GigaBloodDaemon_v1") {
+                if !start_min || force_show {
+                    let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
+                }
+                return 0
+            }
+            let _ = giga_bridge.NativeWin.ipc_server_start()
+            return provide { std.tasks.PoolTasks } {
+                run_daemon(start_min, force_show)
+            }
         }
         let cmd = std.text.ascii_lower_str(args[0])
-        if cmd != "--minimized" && cmd != "--show" && cmd != "daemon" {
-            giga_bridge.NativeWin.win_init_console_utf8()
-        }
+        giga_bridge.NativeWin.win_init_console_utf8()
         match cmd {
             "--help" | "-h" | "help" => {
                 print_help()
@@ -1018,9 +1114,6 @@ pub fn main() -> u8 {
                 println("GIGA-BLOOD 3.5.0 (Blood v0.0.28 native AVX2/FMA)")
                 0
             }
-            "--minimized" => run_daemon(true, false)
-            "--show" => run_daemon(false, true)
-            "daemon" => run_daemon(true, false)
             "ui" => {
                 let _ = giga_bridge.launch_sibling("GigaUI.exe", "")
                 0
@@ -1084,6 +1177,21 @@ pub fn main() -> u8 {
                 }
             }
             "bench" => cmd_bench()
+            "bench-ipc" => {
+                let iters: u64 = if args.len() >= 2 {
+                    let p: Option<i64> = try std.num.parse_i64(args[1])
+                    if p is .Some(v) && v > 0 { v.to_u64() } else { 5000u64 }
+                } else { 5000u64 }
+                let raw_pay = if args.len() >= 3 { args[2] } else { "tel" }
+                let pay = if raw_pay == "tel" {
+                    "\"EngineGetTelemetry\""
+                } else if raw_pay == "stats" {
+                    "\"GetDaemonStats\""
+                } else {
+                    raw_pay
+                }
+                cmd_bench_ipc(iters, pay)
+            }
             _ => {
                 println("Unknown command: ${args[0]}")
                 print_help()

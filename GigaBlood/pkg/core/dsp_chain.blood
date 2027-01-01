@@ -210,6 +210,119 @@ priv fn df2_sync_right(mut f: Df2Biquad) {
     f.z2_r = f.z2_l
 }
 
+/// Register-hoisted 64-bit DF2T Biquad block filter (Mono in-place — eliminates 7 loads/stores per sample!).
+@overflow(wrap)
+priv fn df2_process_block_mono(mut f: Df2Biquad, mut xs: [f32], n: u64) {
+    let b0 = f.b0
+    let b1 = f.b1
+    let b2 = f.b2
+    let a1 = f.a1
+    let a2 = f.a2
+    let z1 = f.z1_l
+    let z2 = f.z2_l
+    for i in 0u64..n {
+        let x = xs[i].to_f64()
+        let y = std.f64.fma(b0, x, z1)
+        z1 = std.f64.fma(b1, x, z2) - a1 * y
+        z2 = b2 * x - a2 * y
+        xs[i] = y.to_f32()
+    }
+    f.z1_l = z1
+    f.z2_l = z2
+    df2_sanitize(mut f)
+}
+
+/// Register-hoisted 64-bit DF2T Biquad block filter (Mono src -> dst).
+@overflow(wrap)
+priv fn df2_process_block_mono_out(mut f: Df2Biquad, src: [f32], mut dst: [f32], n: u64) {
+    let b0 = f.b0
+    let b1 = f.b1
+    let b2 = f.b2
+    let a1 = f.a1
+    let a2 = f.a2
+    let z1 = f.z1_l
+    let z2 = f.z2_l
+    for i in 0u64..n {
+        let x = src[i].to_f64()
+        let y = std.f64.fma(b0, x, z1)
+        z1 = std.f64.fma(b1, x, z2) - a1 * y
+        z2 = b2 * x - a2 * y
+        dst[i] = y.to_f32()
+    }
+    f.z1_l = z1
+    f.z2_l = z2
+    df2_sanitize(mut f)
+}
+
+/// Register-hoisted 64-bit DF2T Biquad block filter (Stereo in-place, dual independent L/R FMA chains).
+@overflow(wrap)
+priv fn df2_process_block_stereo(mut f: Df2Biquad, mut ls: [f32], mut rs: [f32], n: u64) {
+    let b0 = f.b0
+    let b1 = f.b1
+    let b2 = f.b2
+    let a1 = f.a1
+    let a2 = f.a2
+    let z1_l = f.z1_l
+    let z2_l = f.z2_l
+    let z1_r = f.z1_r
+    let z2_r = f.z2_r
+    for i in 0u64..n {
+        let xl = ls[i].to_f64()
+        let xr = rs[i].to_f64()
+        let yl = std.f64.fma(b0, xl, z1_l)
+        let yr = std.f64.fma(b0, xr, z1_r)
+        z1_l = std.f64.fma(b1, xl, z2_l) - a1 * yl
+        z1_r = std.f64.fma(b1, xr, z2_r) - a1 * yr
+        z2_l = b2 * xl - a2 * yl
+        z2_r = b2 * xr - a2 * yr
+        ls[i] = yl.to_f32()
+        rs[i] = yr.to_f32()
+    }
+    f.z1_l = z1_l
+    f.z2_l = z2_l
+    f.z1_r = z1_r
+    f.z2_r = z2_r
+    df2_sanitize(mut f)
+}
+
+/// Register-hoisted 64-bit DF2T Biquad block filter (Stereo src -> dst, dual independent L/R FMA chains).
+@overflow(wrap)
+priv fn df2_process_block_stereo_out(
+    mut f: Df2Biquad,
+    src_l: [f32],
+    src_r: [f32],
+    mut dst_l: [f32],
+    mut dst_r: [f32],
+    n: u64,
+) {
+    let b0 = f.b0
+    let b1 = f.b1
+    let b2 = f.b2
+    let a1 = f.a1
+    let a2 = f.a2
+    let z1_l = f.z1_l
+    let z2_l = f.z2_l
+    let z1_r = f.z1_r
+    let z2_r = f.z2_r
+    for i in 0u64..n {
+        let xl = src_l[i].to_f64()
+        let xr = src_r[i].to_f64()
+        let yl = std.f64.fma(b0, xl, z1_l)
+        let yr = std.f64.fma(b0, xr, z1_r)
+        z1_l = std.f64.fma(b1, xl, z2_l) - a1 * yl
+        z1_r = std.f64.fma(b1, xr, z2_r) - a1 * yr
+        z2_l = b2 * xl - a2 * yl
+        z2_r = b2 * xr - a2 * yr
+        dst_l[i] = yl.to_f32()
+        dst_r[i] = yr.to_f32()
+    }
+    f.z1_l = z1_l
+    f.z2_l = z2_l
+    f.z1_r = z1_r
+    f.z2_r = z2_r
+    df2_sanitize(mut f)
+}
+
 /// Complete Pure-Blood Pro Studio Channel DSP Chain (pre-allocated, 0 heap allocs during `dsp_process`).
 pub struct ChannelDspChain {
     pub sample_rate: f32
@@ -829,32 +942,72 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 }
             }
             if pre_mono {
+                let h1_b0 = ch.hpf1.b0
+                let h1_b1 = ch.hpf1.b1
+                let h1_b2 = ch.hpf1.b2
+                let h1_a1 = ch.hpf1.a1
+                let h1_a2 = ch.hpf1.a2
+                let h1_z1 = ch.hpf1.z1_l
+                let h1_z2 = ch.hpf1.z2_l
+                let h2_b0 = ch.hpf2.b0
+                let h2_b1 = ch.hpf2.b1
+                let h2_b2 = ch.hpf2.b2
+                let h2_a1 = ch.hpf2.a1
+                let h2_a2 = ch.hpf2.a2
+                let h2_z1 = ch.hpf2.z1_l
+                let h2_z2 = ch.hpf2.z2_l
+                let do_dm = do_gain && ch.params.mono_downmix
                 for i in 0u64..frames {
-                    let m = if do_gain && ch.params.mono_downmix {
-                        0.5 * (buf[i * 2] + buf[i * 2 + 1])
-                    } else {
-                        buf[i * 2]
-                    }
+                    let m = if do_dm { 0.5 * (buf[i * 2] + buf[i * 2 + 1]) } else { buf[i * 2] }
                     if do_gain { m = m * gain_l }
                     if do_hpf {
-                        m = df2_step_mono(mut ch.hpf1, m)
-                        m = df2_step_mono(mut ch.hpf2, m)
+                        let x1 = m.to_f64()
+                        let y1 = std.f64.fma(h1_b0, x1, h1_z1)
+                        h1_z1 = std.f64.fma(h1_b1, x1, h1_z2) - h1_a1 * y1
+                        h1_z2 = h1_b2 * x1 - h1_a2 * y1
+                        let y2 = std.f64.fma(h2_b0, y1, h2_z1)
+                        h2_z1 = std.f64.fma(h2_b1, y1, h2_z2) - h2_a1 * y2
+                        h2_z2 = h2_b2 * y1 - h2_a2 * y2
+                        m = y2.to_f32()
                     }
                     buf[i * 2] = m
                     buf[i * 2 + 1] = m
                 }
                 if do_hpf {
+                    ch.hpf1.z1_l = h1_z1
+                    ch.hpf1.z2_l = h1_z2
+                    ch.hpf2.z1_l = h2_z1
+                    ch.hpf2.z2_l = h2_z2
                     df2_sanitize(mut ch.hpf1)
                     df2_sanitize(mut ch.hpf2)
                     df2_sync_right(mut ch.hpf1)
                     df2_sync_right(mut ch.hpf2)
                 }
             } else {
+                let h1_b0 = ch.hpf1.b0
+                let h1_b1 = ch.hpf1.b1
+                let h1_b2 = ch.hpf1.b2
+                let h1_a1 = ch.hpf1.a1
+                let h1_a2 = ch.hpf1.a2
+                let h1_z1l = ch.hpf1.z1_l
+                let h1_z2l = ch.hpf1.z2_l
+                let h1_z1r = ch.hpf1.z1_r
+                let h1_z2r = ch.hpf1.z2_r
+                let h2_b0 = ch.hpf2.b0
+                let h2_b1 = ch.hpf2.b1
+                let h2_b2 = ch.hpf2.b2
+                let h2_a1 = ch.hpf2.a1
+                let h2_a2 = ch.hpf2.a2
+                let h2_z1l = ch.hpf2.z1_l
+                let h2_z2l = ch.hpf2.z2_l
+                let h2_z1r = ch.hpf2.z1_r
+                let h2_z2r = ch.hpf2.z2_r
+                let do_dm = do_gain && ch.params.mono_downmix
                 for i in 0u64..frames {
                     let l = buf[i * 2]
                     let r = buf[i * 2 + 1]
                     if do_gain {
-                        if ch.params.mono_downmix {
+                        if do_dm {
                             let m = 0.5 * (l + r)
                             l = m
                             r = m
@@ -863,15 +1016,35 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                         r = r * gain_r
                     }
                     if do_hpf {
-                        let (l1, r1) = df2_step_stereo(mut ch.hpf1, l, r)
-                        let (l2, r2) = df2_step_stereo(mut ch.hpf2, l1, r1)
-                        l = l2
-                        r = r2
+                        let xl = l.to_f64()
+                        let xr = r.to_f64()
+                        let y1l = std.f64.fma(h1_b0, xl, h1_z1l)
+                        let y1r = std.f64.fma(h1_b0, xr, h1_z1r)
+                        h1_z1l = std.f64.fma(h1_b1, xl, h1_z2l) - h1_a1 * y1l
+                        h1_z1r = std.f64.fma(h1_b1, xr, h1_z2r) - h1_a1 * y1r
+                        h1_z2l = h1_b2 * xl - h1_a2 * y1l
+                        h1_z2r = h1_b2 * xr - h1_a2 * y1r
+                        let y2l = std.f64.fma(h2_b0, y1l, h2_z1l)
+                        let y2r = std.f64.fma(h2_b0, y1r, h2_z1r)
+                        h2_z1l = std.f64.fma(h2_b1, y1l, h2_z2l) - h2_a1 * y2l
+                        h2_z1r = std.f64.fma(h2_b1, y1r, h2_z2r) - h2_a1 * y2r
+                        h2_z2l = h2_b2 * y1l - h2_a2 * y2l
+                        h2_z2r = h2_b2 * y1r - h2_a2 * y2r
+                        l = y2l.to_f32()
+                        r = y2r.to_f32()
                     }
                     buf[i * 2] = l
                     buf[i * 2 + 1] = r
                 }
                 if do_hpf {
+                    ch.hpf1.z1_l = h1_z1l
+                    ch.hpf1.z2_l = h1_z2l
+                    ch.hpf1.z1_r = h1_z1r
+                    ch.hpf1.z2_r = h1_z2r
+                    ch.hpf2.z1_l = h2_z1l
+                    ch.hpf2.z2_l = h2_z2l
+                    ch.hpf2.z1_r = h2_z1r
+                    ch.hpf2.z2_r = h2_z2r
                     df2_sanitize(mut ch.hpf1)
                     df2_sanitize(mut ch.hpf2)
                 }
@@ -937,28 +1110,36 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 ch.tile_l[i] = buf[(base + i) * 2]
             }
 
-            // Stage 3: Noise Gate (Mono)
+            // Stage 3: Noise Gate (Mono — register-hoisted)
             if do_gate {
                 let env = ch.gate_env
                 let gain = ch.gate_gain
                 let hold = ch.gate_hold_samples
-                let one_minus_env = 1.0 - ch.gate_env_coeff
+                let env_c = ch.gate_env_coeff
+                let one_minus_env = 1.0 - env_c
+                let thr_open = ch.gate_thresh_lin
+                let thr_close = ch.gate_close_thresh_lin
+                let hold_max = ch.gate_hold_max
+                let floor_lin = ch.gate_floor_lin
+                let atk_c = ch.gate_atk_coeff
+                let rel_c = ch.gate_rel_coeff
                 for i in 0u64..n {
-                    let pk = abs_f32(ch.tile_l[i])
-                    env = ch.gate_env_coeff * env + one_minus_env * pk
+                    let s = ch.tile_l[i]
+                    let pk = abs_f32(s)
+                    env = env_c * env + one_minus_env * pk
                     let open = hold > 0
-                    if env >= ch.gate_thresh_lin {
+                    if env >= thr_open {
                         open = true
-                        hold = ch.gate_hold_max
-                    } else if env >= ch.gate_close_thresh_lin && hold > 0 {
-                        hold = ch.gate_hold_max
+                        hold = hold_max
+                    } else if env >= thr_close && hold > 0 {
+                        hold = hold_max
                     } else if hold > 0 {
                         hold -= 1
                     }
-                    let target = if open { 1.0 } else { ch.gate_floor_lin }
-                    let c = if target > gain { ch.gate_atk_coeff } else { ch.gate_rel_coeff }
+                    let target = if open { 1.0 } else { floor_lin }
+                    let c = if target > gain { atk_c } else { rel_c }
                     gain = c * gain + (1.0 - c) * target
-                    ch.tile_l[i] = ch.tile_l[i] * gain
+                    ch.tile_l[i] = s * gain
                 }
                 ch.gate_env = env
                 ch.gate_gain = gain
@@ -967,19 +1148,13 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 ch.gate_gain = 1.0
             }
 
-            // Stage 4: Pro 8-Band 64-bit Parametric EQ (Mono)
+            // Stage 4: Pro 8-Band 64-bit Parametric EQ (Mono — register-hoisted FMA!)
             if do_eq {
                 for b in 0u64..DSP_MAX_EQ_BANDS {
                     if !ch.eq_active[b] { continue }
-                    for i in 0u64..n {
-                        ch.tile_l[i] = df2_step_mono(mut ch.eq_s1[b], ch.tile_l[i])
-                    }
-                    df2_sanitize(mut ch.eq_s1[b])
+                    df2_process_block_mono(mut ch.eq_s1[b], mut ch.tile_l, n)
                     if ch.eq_dual_stage[b] {
-                        for i in 0u64..n {
-                            ch.tile_l[i] = df2_step_mono(mut ch.eq_s2[b], ch.tile_l[i])
-                        }
-                        df2_sanitize(mut ch.eq_s2[b])
+                        df2_process_block_mono(mut ch.eq_s2[b], mut ch.tile_l, n)
                     }
                 }
             }
@@ -992,45 +1167,47 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 }
             }
 
-            // Stage 5: Pro Relative-Sibilance Split-Band De-Esser (Mono)
+            // Stage 5: Pro Relative-Sibilance Split-Band De-Esser (Mono — register-hoisted!)
             if do_de {
-                for i in 0u64..n {
-                    let x = ch.tile_l[i]
-                    let s1 = df2_step_mono(mut ch.de_sib1, x)
-                    ch.aux_l1[i] = df2_step_mono(mut ch.de_sib2, s1)
-                    ch.aux_l2[i] = df2_step_mono(mut ch.de_body_lp, x)
-                }
-                df2_sanitize(mut ch.de_sib1)
-                df2_sanitize(mut ch.de_sib2)
-                df2_sanitize(mut ch.de_body_lp)
+                df2_process_block_mono_out(mut ch.de_sib1, ch.tile_l, mut ch.aux_l1, n)
+                df2_process_block_mono(mut ch.de_sib2, mut ch.aux_l1, n)
 
                 if ch.de_listen {
                     for i in 0u64..n { ch.tile_l[i] = ch.aux_l1[i] * 1.4 }
                 } else {
+                    df2_process_block_mono_out(mut ch.de_body_lp, ch.tile_l, mut ch.aux_l2, n)
                     let sib_env = ch.de_sib_env
                     let body_env = ch.de_body_env
                     let gr_db = ch.de_gr_db
                     let last_fdb = ch.de_last_filt_db
                     let upd = ch.de_upd_counter
-                    let one_m_body = 1.0 - ch.de_body_coeff
+                    let de_atk = ch.de_atk
+                    let de_rel = ch.de_rel
+                    let body_c = ch.de_body_coeff
+                    let one_m_body = 1.0 - body_c
+                    let de_thr = ch.de_thresh_lin
+                    let de_max_r = ch.de_max_range_db
+                    let split = ch.de_split_band
                     for i in 0u64..n {
                         let sp = abs_f32(ch.aux_l1[i])
                         let bp = abs_f32(ch.aux_l2[i])
-                        let sc_c = if sp > sib_env { ch.de_atk } else { ch.de_rel }
+                        let sc_c = if sp > sib_env { de_atk } else { de_rel }
                         sib_env = sc_c * sib_env + (1.0 - sc_c) * sp
-                        body_env = ch.de_body_coeff * body_env + one_m_body * bp
+                        body_env = body_c * body_env + one_m_body * bp
 
-                        let eff_t = std.f32.max(ch.de_thresh_lin, body_env * 0.22)
+                        let eff_t = std.f32.max(de_thr, body_env * 0.22)
                         let target_gr: f32 = 0.0
                         if sib_env > eff_t {
                             let over_db = fast_lin_to_db(sib_env / std.f32.max(eff_t, 1.0e-6))
-                            target_gr = -std.f32.min(over_db * 0.78, ch.de_max_range_db)
+                            target_gr = -std.f32.min(over_db * 0.78, de_max_r)
                         }
-                        let gr_c = if target_gr < gr_db { ch.de_atk } else { ch.de_rel }
-                        gr_db = gr_c * gr_db + (1.0 - gr_c) * target_gr
-                        if gr_db < worst_de_gr { worst_de_gr = gr_db }
+                        if target_gr < -0.001 || gr_db < -0.001 {
+                            let gr_c = if target_gr < gr_db { de_atk } else { de_rel }
+                            gr_db = gr_c * gr_db + (1.0 - gr_c) * target_gr
+                            if gr_db < worst_de_gr { worst_de_gr = gr_db }
+                        }
 
-                        if ch.de_split_band {
+                        if split {
                             upd += 1u32
                             if (upd & 15u32) == 0u32 {
                                 if abs_f32(gr_db - last_fdb) > 0.08 {
@@ -1062,53 +1239,69 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 ch.de_gr_db = 0.0
             }
 
-            // Stage 6: Pro Broadcast Compressor (Mono)
+            // Stage 6: Pro Broadcast Compressor (Mono — register-hoisted + below-knee fast path!)
             if do_comp {
                 if ch.comp_use_sc_hpf {
-                    for i in 0u64..n {
-                        ch.aux_l1[i] = df2_step_mono(mut ch.comp_sc_hpf, ch.tile_l[i])
-                    }
-                    df2_sanitize(mut ch.comp_sc_hpf)
+                    df2_process_block_mono_out(mut ch.comp_sc_hpf, ch.tile_l, mut ch.aux_l1, n)
                 } else {
                     for i in 0u64..n { ch.aux_l1[i] = ch.tile_l[i] }
                 }
                 let rms_sq = ch.comp_rms_sq
                 let gr_sm = ch.comp_gr_smooth
                 let w_idx = ch.comp_write_idx
-                let one_m_rms = 1.0 - ch.comp_rms_coeff
-                let dry_w = 1.0 - ch.comp_mix
+                let rms_c = ch.comp_rms_coeff
+                let one_m_rms = 1.0 - rms_c
+                let c_thresh = ch.comp_thresh
+                let c_knee = ch.comp_knee
+                let c_hknee = ch.comp_half_knee
+                let c_slope = ch.comp_slope
+                let c_atk = ch.comp_atk_coeff
+                let c_rel = ch.comp_rel_coeff
+                let c_frel = ch.comp_fast_rel_coeff
+                let c_mk = ch.comp_makeup_lin
+                let c_mix = ch.comp_mix
+                let dry_w = 1.0 - c_mix
+                let c_la = ch.comp_la_samples
+                let knee_start_lin = fast_db_to_lin(c_thresh - c_hknee)
+                let peak_det_lin: f32 = 1.0e-6
                 for i in 0u64..n {
                     let sc = ch.aux_l1[i]
                     let sc_pk = abs_f32(sc)
-                    rms_sq = ch.comp_rms_coeff * rms_sq + one_m_rms * (sc * sc)
+                    rms_sq = rms_c * rms_sq + one_m_rms * (sc * sc)
                     let det = 0.70 * std.f32.sqrt(if rms_sq > 1.0e-12 { rms_sq } else { 1.0e-12 }) + 0.30 * sc_pk
-                    let in_db = fast_lin_to_db(det)
-                    if in_db > peak_comp_in_db { peak_comp_in_db = in_db }
+                    if det > peak_det_lin { peak_det_lin = det }
 
                     let des_gr: f32 = 0.0
-                    let over = in_db - ch.comp_thresh
-                    if ch.comp_knee > 0.01 && over > -ch.comp_half_knee && over < ch.comp_half_knee {
-                        let x = over + ch.comp_half_knee
-                        des_gr = -ch.comp_slope * (x * x) * comp_inv_two_knee
-                    } else if over >= ch.comp_half_knee {
-                        des_gr = -ch.comp_slope * over
+                    if det > knee_start_lin {
+                        let in_db = fast_lin_to_db(det)
+                        let over = in_db - c_thresh
+                        if c_knee > 0.01 && over < c_hknee {
+                            let x = over + c_hknee
+                            des_gr = -c_slope * (x * x) * comp_inv_two_knee
+                        } else if over >= c_hknee {
+                            des_gr = -c_slope * over
+                        }
                     }
-                    let rel_c = if gr_sm < -6.0 && des_gr > gr_sm + 3.0 { ch.comp_fast_rel_coeff } else { ch.comp_rel_coeff }
-                    let c = if des_gr < gr_sm { ch.comp_atk_coeff } else { rel_c }
-                    gr_sm = c * gr_sm + (1.0 - c) * des_gr
-                    if gr_sm < worst_comp_gr { worst_comp_gr = gr_sm }
+                    if des_gr < -0.001 || gr_sm < -0.001 {
+                        let rel_c = if gr_sm < -6.0 && des_gr > gr_sm + 3.0 { c_frel } else { c_rel }
+                        let c = if des_gr < gr_sm { c_atk } else { rel_c }
+                        gr_sm = c * gr_sm + (1.0 - c) * des_gr
+                        if gr_sm < worst_comp_gr { worst_comp_gr = gr_sm }
+                    }
 
                     let dry_m = ch.tile_l[i]
-                    if ch.comp_la_samples > 0 {
+                    if c_la > 0 {
                         ch.comp_delay_l[w_idx] = dry_m
                         ch.comp_delay_r[w_idx] = dry_m
-                        let r_idx = (w_idx + DSP_MAX_COMP_LA - ch.comp_la_samples) & comp_mask
+                        let r_idx = (w_idx + DSP_MAX_COMP_LA - c_la) & comp_mask
                         dry_m = ch.comp_delay_l[r_idx]
                         w_idx = (w_idx + 1) & comp_mask
                     }
-                    let g = (if gr_sm < -0.001 { fast_db_to_lin(gr_sm) } else { 1.0 }) * ch.comp_makeup_lin
-                    ch.tile_l[i] = dry_m * (dry_w + g * ch.comp_mix)
+                    let g = (if gr_sm < -0.001 { fast_db_to_lin(gr_sm) } else { 1.0 }) * c_mk
+                    ch.tile_l[i] = dry_m * (dry_w + g * c_mix)
                 }
+                let blk_in_db = fast_lin_to_db(peak_det_lin)
+                if blk_in_db > peak_comp_in_db { peak_comp_in_db = blk_in_db }
                 ch.comp_rms_sq = rms_sq
                 ch.comp_gr_smooth = gr_sm
                 ch.comp_write_idx = w_idx
@@ -1116,26 +1309,51 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 ch.comp_gr_smooth = 0.0
             }
 
-            // Stage 7: True 1.5 ms Lookahead Clipguard Limiter (Mono)
+            // Stage 7: True 1.5 ms Lookahead Clipguard Limiter (Mono — clean-headroom fast path!)
             if do_lim {
                 let lg = ch.lim_gain
                 let w_idx = ch.lim_write_idx
+                let ceil = ch.lim_ceiling
+                let l_la = ch.lim_la_samples
+                // Quick tile peak scan: skip O(1) peak deque + soft_ceiling_guard on clean headroom blocks!
+                let tile_pk: f32 = 0.0
                 for i in 0u64..n {
-                    let m = ch.tile_l[i]
-                    ch.lim_delay_l[w_idx] = m
-                    ch.lim_delay_r[w_idx] = m
-                    let r_idx = (w_idx + DSP_LIM_RING - ch.lim_la_samples) & lim_mask
-                    let dm = ch.lim_delay_l[r_idx]
-                    w_idx = (w_idx + 1) & lim_mask
+                    let a = abs_f32(ch.tile_l[i])
+                    if a > tile_pk { tile_pk = a }
+                }
+                let deque_pk: f32 = if ch.lim_deq_head != ch.lim_deq_tail { ch.lim_deq_val[ch.lim_deq_head] } else { 0.0 }
+                if tile_pk <= ceil && deque_pk <= ceil && lg >= 0.9999 {
+                    for i in 0u64..n {
+                        let m = ch.tile_l[i]
+                        ch.lim_delay_l[w_idx] = m
+                        ch.lim_delay_r[w_idx] = m
+                        let r_idx = (w_idx + DSP_LIM_RING - l_la) & lim_mask
+                        ch.tile_l[i] = ch.lim_delay_l[r_idx]
+                        w_idx = (w_idx + 1) & lim_mask
+                    }
+                    ch.lim_sample_seq += n
+                    ch.lim_deq_head = 0
+                    ch.lim_deq_tail = 0
+                } else {
+                    let l_atk = ch.lim_atk_coeff
+                    let l_rel = ch.lim_rel_coeff
+                    for i in 0u64..n {
+                        let m = ch.tile_l[i]
+                        ch.lim_delay_l[w_idx] = m
+                        ch.lim_delay_r[w_idx] = m
+                        let r_idx = (w_idx + DSP_LIM_RING - l_la) & lim_mask
+                        let dm = ch.lim_delay_l[r_idx]
+                        w_idx = (w_idx + 1) & lim_mask
 
-                    let win_pk = dsp_update_limiter_peak(mut ch, abs_f32(m))
-                    let des_g = if win_pk > ch.lim_ceiling { ch.lim_ceiling / win_pk } else { 1.0 }
-                    let lc = if des_g < lg { ch.lim_atk_coeff } else { ch.lim_rel_coeff }
-                    lg = lc * lg + (1.0 - lc) * des_g
-                    ch.tile_l[i] = soft_ceiling_guard(dm * lg, ch.lim_ceiling)
-                    if lg < 0.999 {
-                        let lgr = fast_lin_to_db(lg)
-                        if lgr < worst_lim_gr { worst_lim_gr = lgr }
+                        let win_pk = dsp_update_limiter_peak(mut ch, abs_f32(m))
+                        let des_g = if win_pk > ceil { ceil / win_pk } else { 1.0 }
+                        let lc = if des_g < lg { l_atk } else { l_rel }
+                        lg = lc * lg + (1.0 - lc) * des_g
+                        ch.tile_l[i] = soft_ceiling_guard(dm * lg, ceil)
+                        if lg < 0.999 {
+                            let lgr = fast_lin_to_db(lg)
+                            if lgr < worst_lim_gr { worst_lim_gr = lgr }
+                        }
                     }
                 }
                 ch.lim_gain = lg
@@ -1156,29 +1374,38 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 ch.tile_r[i] = buf[(base + i) * 2 + 1]
             }
 
-            // Stage 3: Noise Gate (Stereo)
+            // Stage 3: Noise Gate (Stereo — register-hoisted)
             if do_gate {
                 let env = ch.gate_env
                 let gain = ch.gate_gain
                 let hold = ch.gate_hold_samples
-                let one_minus_env = 1.0 - ch.gate_env_coeff
+                let env_c = ch.gate_env_coeff
+                let one_minus_env = 1.0 - env_c
+                let thr_open = ch.gate_thresh_lin
+                let thr_close = ch.gate_close_thresh_lin
+                let hold_max = ch.gate_hold_max
+                let floor_lin = ch.gate_floor_lin
+                let atk_c = ch.gate_atk_coeff
+                let rel_c = ch.gate_rel_coeff
                 for i in 0u64..n {
-                    let pk = std.f32.max(abs_f32(ch.tile_l[i]), abs_f32(ch.tile_r[i]))
-                    env = ch.gate_env_coeff * env + one_minus_env * pk
+                    let tl = ch.tile_l[i]
+                    let tr = ch.tile_r[i]
+                    let pk = std.f32.max(abs_f32(tl), abs_f32(tr))
+                    env = env_c * env + one_minus_env * pk
                     let open = hold > 0
-                    if env >= ch.gate_thresh_lin {
+                    if env >= thr_open {
                         open = true
-                        hold = ch.gate_hold_max
-                    } else if env >= ch.gate_close_thresh_lin && hold > 0 {
-                        hold = ch.gate_hold_max
+                        hold = hold_max
+                    } else if env >= thr_close && hold > 0 {
+                        hold = hold_max
                     } else if hold > 0 {
                         hold -= 1
                     }
-                    let target = if open { 1.0 } else { ch.gate_floor_lin }
-                    let c = if target > gain { ch.gate_atk_coeff } else { ch.gate_rel_coeff }
+                    let target = if open { 1.0 } else { floor_lin }
+                    let c = if target > gain { atk_c } else { rel_c }
                     gain = c * gain + (1.0 - c) * target
-                    ch.tile_l[i] = ch.tile_l[i] * gain
-                    ch.tile_r[i] = ch.tile_r[i] * gain
+                    ch.tile_l[i] = tl * gain
+                    ch.tile_r[i] = tr * gain
                 }
                 ch.gate_env = env
                 ch.gate_gain = gain
@@ -1187,23 +1414,13 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 ch.gate_gain = 1.0
             }
 
-            // Stage 4: Pro 8-Band 64-bit Parametric EQ (Stereo)
+            // Stage 4: Pro 8-Band 64-bit Parametric EQ (Stereo — SIMD f64x2 register-hoisted!)
             if do_eq {
                 for b in 0u64..DSP_MAX_EQ_BANDS {
                     if !ch.eq_active[b] { continue }
-                    for i in 0u64..n {
-                        let (l, r) = df2_step_stereo(mut ch.eq_s1[b], ch.tile_l[i], ch.tile_r[i])
-                        ch.tile_l[i] = l
-                        ch.tile_r[i] = r
-                    }
-                    df2_sanitize(mut ch.eq_s1[b])
+                    df2_process_block_stereo(mut ch.eq_s1[b], mut ch.tile_l, mut ch.tile_r, n)
                     if ch.eq_dual_stage[b] {
-                        for i in 0u64..n {
-                            let (l, r) = df2_step_stereo(mut ch.eq_s2[b], ch.tile_l[i], ch.tile_r[i])
-                            ch.tile_l[i] = l
-                            ch.tile_r[i] = r
-                        }
-                        df2_sanitize(mut ch.eq_s2[b])
+                        df2_process_block_stereo(mut ch.eq_s2[b], mut ch.tile_l, mut ch.tile_r, n)
                     }
                 }
             }
@@ -1216,16 +1433,10 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 }
             }
 
-            // Stage 5: Pro Relative-Sibilance Split-Band De-Esser (Stereo)
+            // Stage 5: Pro Relative-Sibilance Split-Band De-Esser (Stereo — SIMD f64x2!)
             if do_de {
-                for i in 0u64..n {
-                    let (sl1, sr1) = df2_step_stereo(mut ch.de_sib1, ch.tile_l[i], ch.tile_r[i])
-                    let (sl2, sr2) = df2_step_stereo(mut ch.de_sib2, sl1, sr1)
-                    ch.aux_l1[i] = sl2
-                    ch.aux_r1[i] = sr2
-                }
-                df2_sanitize(mut ch.de_sib1)
-                df2_sanitize(mut ch.de_sib2)
+                df2_process_block_stereo_out(mut ch.de_sib1, ch.tile_l, ch.tile_r, mut ch.aux_l1, mut ch.aux_r1, n)
+                df2_process_block_stereo(mut ch.de_sib2, mut ch.aux_l1, mut ch.aux_r1, n)
 
                 if ch.de_listen {
                     for i in 0u64..n {
@@ -1233,37 +1444,40 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                         ch.tile_r[i] = ch.aux_r1[i] * 1.4
                     }
                 } else {
-                    for i in 0u64..n {
-                        let (bl, br) = df2_step_stereo(mut ch.de_body_lp, ch.tile_l[i], ch.tile_r[i])
-                        ch.aux_l2[i] = bl
-                        ch.aux_r2[i] = br
-                    }
-                    df2_sanitize(mut ch.de_body_lp)
+                    df2_process_block_stereo_out(mut ch.de_body_lp, ch.tile_l, ch.tile_r, mut ch.aux_l2, mut ch.aux_r2, n)
 
                     let sib_env = ch.de_sib_env
                     let body_env = ch.de_body_env
                     let gr_db = ch.de_gr_db
                     let last_fdb = ch.de_last_filt_db
                     let upd = ch.de_upd_counter
-                    let one_m_body = 1.0 - ch.de_body_coeff
+                    let de_atk = ch.de_atk
+                    let de_rel = ch.de_rel
+                    let body_c = ch.de_body_coeff
+                    let one_m_body = 1.0 - body_c
+                    let de_thr = ch.de_thresh_lin
+                    let de_max_r = ch.de_max_range_db
+                    let split = ch.de_split_band
                     for i in 0u64..n {
                         let sp = std.f32.max(abs_f32(ch.aux_l1[i]), abs_f32(ch.aux_r1[i]))
                         let bp = std.f32.max(abs_f32(ch.aux_l2[i]), abs_f32(ch.aux_r2[i]))
-                        let sc_c = if sp > sib_env { ch.de_atk } else { ch.de_rel }
+                        let sc_c = if sp > sib_env { de_atk } else { de_rel }
                         sib_env = sc_c * sib_env + (1.0 - sc_c) * sp
-                        body_env = ch.de_body_coeff * body_env + one_m_body * bp
+                        body_env = body_c * body_env + one_m_body * bp
 
-                        let eff_t = std.f32.max(ch.de_thresh_lin, body_env * 0.22)
+                        let eff_t = std.f32.max(de_thr, body_env * 0.22)
                         let target_gr: f32 = 0.0
                         if sib_env > eff_t {
                             let over_db = fast_lin_to_db(sib_env / std.f32.max(eff_t, 1.0e-6))
-                            target_gr = -std.f32.min(over_db * 0.78, ch.de_max_range_db)
+                            target_gr = -std.f32.min(over_db * 0.78, de_max_r)
                         }
-                        let gr_c = if target_gr < gr_db { ch.de_atk } else { ch.de_rel }
-                        gr_db = gr_c * gr_db + (1.0 - gr_c) * target_gr
-                        if gr_db < worst_de_gr { worst_de_gr = gr_db }
+                        if target_gr < -0.001 || gr_db < -0.001 {
+                            let gr_c = if target_gr < gr_db { de_atk } else { de_rel }
+                            gr_db = gr_c * gr_db + (1.0 - gr_c) * target_gr
+                            if gr_db < worst_de_gr { worst_de_gr = gr_db }
+                        }
 
-                        if ch.de_split_band {
+                        if split {
                             upd += 1u32
                             if (upd & 15u32) == 0u32 {
                                 if abs_f32(gr_db - last_fdb) > 0.08 {
@@ -1299,15 +1513,10 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 ch.de_gr_db = 0.0
             }
 
-            // Stage 6: Pro Broadcast Compressor (Stereo)
+            // Stage 6: Pro Broadcast Compressor (Stereo — register-hoisted + below-knee fast path!)
             if do_comp {
                 if ch.comp_use_sc_hpf {
-                    for i in 0u64..n {
-                        let (sl, sr) = df2_step_stereo(mut ch.comp_sc_hpf, ch.tile_l[i], ch.tile_r[i])
-                        ch.aux_l1[i] = sl
-                        ch.aux_r1[i] = sr
-                    }
-                    df2_sanitize(mut ch.comp_sc_hpf)
+                    df2_process_block_stereo_out(mut ch.comp_sc_hpf, ch.tile_l, ch.tile_r, mut ch.aux_l1, mut ch.aux_r1, n)
                 } else {
                     for i in 0u64..n {
                         ch.aux_l1[i] = ch.tile_l[i]
@@ -1317,46 +1526,65 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 let rms_sq = ch.comp_rms_sq
                 let gr_sm = ch.comp_gr_smooth
                 let w_idx = ch.comp_write_idx
-                let one_m_rms = 1.0 - ch.comp_rms_coeff
-                let dry_w = 1.0 - ch.comp_mix
+                let rms_c = ch.comp_rms_coeff
+                let one_m_rms = 1.0 - rms_c
+                let c_thresh = ch.comp_thresh
+                let c_knee = ch.comp_knee
+                let c_hknee = ch.comp_half_knee
+                let c_slope = ch.comp_slope
+                let c_atk = ch.comp_atk_coeff
+                let c_rel = ch.comp_rel_coeff
+                let c_frel = ch.comp_fast_rel_coeff
+                let c_mk = ch.comp_makeup_lin
+                let c_mix = ch.comp_mix
+                let dry_w = 1.0 - c_mix
+                let c_la = ch.comp_la_samples
+                let knee_start_lin = fast_db_to_lin(c_thresh - c_hknee)
+                let peak_det_lin: f32 = 1.0e-6
                 for i in 0u64..n {
                     let scl = ch.aux_l1[i]
                     let scr = ch.aux_r1[i]
                     let sc_pk = std.f32.max(abs_f32(scl), abs_f32(scr))
                     let sc_e = 0.5 * (scl * scl + scr * scr)
-                    rms_sq = ch.comp_rms_coeff * rms_sq + one_m_rms * sc_e
+                    rms_sq = rms_c * rms_sq + one_m_rms * sc_e
                     let det = 0.70 * std.f32.sqrt(if rms_sq > 1.0e-12 { rms_sq } else { 1.0e-12 }) + 0.30 * sc_pk
-                    let in_db = fast_lin_to_db(det)
-                    if in_db > peak_comp_in_db { peak_comp_in_db = in_db }
+                    if det > peak_det_lin { peak_det_lin = det }
 
                     let des_gr: f32 = 0.0
-                    let over = in_db - ch.comp_thresh
-                    if ch.comp_knee > 0.01 && over > -ch.comp_half_knee && over < ch.comp_half_knee {
-                        let x = over + ch.comp_half_knee
-                        des_gr = -ch.comp_slope * (x * x) * comp_inv_two_knee
-                    } else if over >= ch.comp_half_knee {
-                        des_gr = -ch.comp_slope * over
+                    if det > knee_start_lin {
+                        let in_db = fast_lin_to_db(det)
+                        let over = in_db - c_thresh
+                        if c_knee > 0.01 && over < c_hknee {
+                            let x = over + c_hknee
+                            des_gr = -c_slope * (x * x) * comp_inv_two_knee
+                        } else if over >= c_hknee {
+                            des_gr = -c_slope * over
+                        }
                     }
-                    let rel_c = if gr_sm < -6.0 && des_gr > gr_sm + 3.0 { ch.comp_fast_rel_coeff } else { ch.comp_rel_coeff }
-                    let c = if des_gr < gr_sm { ch.comp_atk_coeff } else { rel_c }
-                    gr_sm = c * gr_sm + (1.0 - c) * des_gr
-                    if gr_sm < worst_comp_gr { worst_comp_gr = gr_sm }
+                    if des_gr < -0.001 || gr_sm < -0.001 {
+                        let rel_c = if gr_sm < -6.0 && des_gr > gr_sm + 3.0 { c_frel } else { c_rel }
+                        let c = if des_gr < gr_sm { c_atk } else { rel_c }
+                        gr_sm = c * gr_sm + (1.0 - c) * des_gr
+                        if gr_sm < worst_comp_gr { worst_comp_gr = gr_sm }
+                    }
 
                     let dry_l = ch.tile_l[i]
                     let dry_r = ch.tile_r[i]
-                    if ch.comp_la_samples > 0 {
+                    if c_la > 0 {
                         ch.comp_delay_l[w_idx] = dry_l
                         ch.comp_delay_r[w_idx] = dry_r
-                        let r_idx = (w_idx + DSP_MAX_COMP_LA - ch.comp_la_samples) & comp_mask
+                        let r_idx = (w_idx + DSP_MAX_COMP_LA - c_la) & comp_mask
                         dry_l = ch.comp_delay_l[r_idx]
                         dry_r = ch.comp_delay_r[r_idx]
                         w_idx = (w_idx + 1) & comp_mask
                     }
-                    let g = (if gr_sm < -0.001 { fast_db_to_lin(gr_sm) } else { 1.0 }) * ch.comp_makeup_lin
-                    let eff = dry_w + g * ch.comp_mix
+                    let g = (if gr_sm < -0.001 { fast_db_to_lin(gr_sm) } else { 1.0 }) * c_mk
+                    let eff = dry_w + g * c_mix
                     ch.tile_l[i] = dry_l * eff
                     ch.tile_r[i] = dry_r * eff
                 }
+                let blk_in_db = fast_lin_to_db(peak_det_lin)
+                if blk_in_db > peak_comp_in_db { peak_comp_in_db = blk_in_db }
                 ch.comp_rms_sq = rms_sq
                 ch.comp_gr_smooth = gr_sm
                 ch.comp_write_idx = w_idx
@@ -1364,29 +1592,55 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 ch.comp_gr_smooth = 0.0
             }
 
-            // Stage 7: True 1.5 ms Lookahead Clipguard Limiter (Stereo)
+            // Stage 7: True 1.5 ms Lookahead Clipguard Limiter (Stereo — clean-headroom fast path!)
             if do_lim {
                 let lg = ch.lim_gain
                 let w_idx = ch.lim_write_idx
+                let ceil = ch.lim_ceiling
+                let l_la = ch.lim_la_samples
+                let tile_pk: f32 = 0.0
                 for i in 0u64..n {
-                    let l = ch.tile_l[i]
-                    let r = ch.tile_r[i]
-                    ch.lim_delay_l[w_idx] = l
-                    ch.lim_delay_r[w_idx] = r
-                    let r_idx = (w_idx + DSP_LIM_RING - ch.lim_la_samples) & lim_mask
-                    let dl = ch.lim_delay_l[r_idx]
-                    let dr = ch.lim_delay_r[r_idx]
-                    w_idx = (w_idx + 1) & lim_mask
+                    let a = std.f32.max(abs_f32(ch.tile_l[i]), abs_f32(ch.tile_r[i]))
+                    if a > tile_pk { tile_pk = a }
+                }
+                let deque_pk: f32 = if ch.lim_deq_head != ch.lim_deq_tail { ch.lim_deq_val[ch.lim_deq_head] } else { 0.0 }
+                if tile_pk <= ceil && deque_pk <= ceil && lg >= 0.9999 {
+                    for i in 0u64..n {
+                        let l = ch.tile_l[i]
+                        let r = ch.tile_r[i]
+                        ch.lim_delay_l[w_idx] = l
+                        ch.lim_delay_r[w_idx] = r
+                        let r_idx = (w_idx + DSP_LIM_RING - l_la) & lim_mask
+                        ch.tile_l[i] = ch.lim_delay_l[r_idx]
+                        ch.tile_r[i] = ch.lim_delay_r[r_idx]
+                        w_idx = (w_idx + 1) & lim_mask
+                    }
+                    ch.lim_sample_seq += n
+                    ch.lim_deq_head = 0
+                    ch.lim_deq_tail = 0
+                } else {
+                    let l_atk = ch.lim_atk_coeff
+                    let l_rel = ch.lim_rel_coeff
+                    for i in 0u64..n {
+                        let l = ch.tile_l[i]
+                        let r = ch.tile_r[i]
+                        ch.lim_delay_l[w_idx] = l
+                        ch.lim_delay_r[w_idx] = r
+                        let r_idx = (w_idx + DSP_LIM_RING - l_la) & lim_mask
+                        let dl = ch.lim_delay_l[r_idx]
+                        let dr = ch.lim_delay_r[r_idx]
+                        w_idx = (w_idx + 1) & lim_mask
 
-                    let win_pk = dsp_update_limiter_peak(mut ch, std.f32.max(abs_f32(l), abs_f32(r)))
-                    let des_g = if win_pk > ch.lim_ceiling { ch.lim_ceiling / win_pk } else { 1.0 }
-                    let lc = if des_g < lg { ch.lim_atk_coeff } else { ch.lim_rel_coeff }
-                    lg = lc * lg + (1.0 - lc) * des_g
-                    ch.tile_l[i] = soft_ceiling_guard(dl * lg, ch.lim_ceiling)
-                    ch.tile_r[i] = soft_ceiling_guard(dr * lg, ch.lim_ceiling)
-                    if lg < 0.999 {
-                        let lgr = fast_lin_to_db(lg)
-                        if lgr < worst_lim_gr { worst_lim_gr = lgr }
+                        let win_pk = dsp_update_limiter_peak(mut ch, std.f32.max(abs_f32(l), abs_f32(r)))
+                        let des_g = if win_pk > ceil { ceil / win_pk } else { 1.0 }
+                        let lc = if des_g < lg { l_atk } else { l_rel }
+                        lg = lc * lg + (1.0 - lc) * des_g
+                        ch.tile_l[i] = soft_ceiling_guard(dl * lg, ceil)
+                        ch.tile_r[i] = soft_ceiling_guard(dr * lg, ceil)
+                        if lg < 0.999 {
+                            let lgr = fast_lin_to_db(lg)
+                            if lgr < worst_lim_gr { worst_lim_gr = lgr }
+                        }
                     }
                 }
                 ch.lim_gain = lg

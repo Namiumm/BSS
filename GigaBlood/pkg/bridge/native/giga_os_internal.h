@@ -97,8 +97,9 @@ typedef struct {
 
 // =========================================================================
 // Lock-Free Single-Producer Single-Consumer Stereo Ring Buffer (Power-of-2)
+// 4096 frames @ 48 kHz = 85.3 ms cushion (42x our 2.0 ms quantum!), 32 KB/ring!
 // =========================================================================
-#define GIGA_RING_FRAMES 16384u
+#define GIGA_RING_FRAMES 4096u
 #define GIGA_RING_MASK   (GIGA_RING_FRAMES - 1u)
 
 typedef struct {
@@ -354,5 +355,10 @@ int32_t  giga_os_wanted_spectrum_ch(void);
 
 // Lock-free fast-command ring (IPC thread -> Pure-Blood audio thread, <15 us latency!)
 int32_t  giga_os_fastcmd_pop(int32_t *out_op, int32_t *out_a, int32_t *out_b, float *out_f, int32_t *out_flags);
+
+// Lazy-loaded AVRT MMCSS helpers (zero avrt.dll static import at process load!)
+HANDLE   giga_avrt_enter(const wchar_t *task_name, DWORD *task_idx);
+void     giga_avrt_set_critical(HANDLE h);
+void     giga_avrt_leave(HANDLE h);
 
 #endif // GIGA_OS_INTERNAL_H
