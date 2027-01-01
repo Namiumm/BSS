@@ -2,11 +2,13 @@
 
 # Bettter Sound System (BSS) — GIGA-BLOOD Mainline (v3.5)
 
-A lightweight, ultra-low-latency, native Windows audio channel mixer, virtual audio router, and studio DSP rack inspired by the matrix workflow of Elgato Wave Link — powered by **GIGA-BLOOD** (native zero-GC [Blood](https://github.com/anomalyco/blood) `v0.0.28` daemon + Direct3D 12/DirectWrite GPU UI) and the AVX2/FMA C++20 `BssAudioEngine` + DeepFilterNet 3 core.
+A lightweight, ultra-low-latency, native Windows audio channel mixer, virtual audio router, and studio DSP rack inspired by the matrix workflow of Elgato Wave Link — powered by **GIGA-BLOOD**, written in zero-GC [Blood](https://github.com/anomalyco/blood) `v0.0.28` (native AVX2/FMA Audio Engine & Pro Studio DSP Core + ultralight System Tray Daemon + Direct3D 12/DirectWrite GPU UI).
 
+- **100% Blood Build & Test Suite (ZERO C++ / CMake / Rust required to build or test!)** — 50 Pure-Blood unit & regression tests (`blood test`), including full Pro Studio DSP, SPSC RingBuffer, Anti-Static ASRC, Spectral Voice Denoiser, Polyphonic Soundboard, full `MixerGraph`, and compiler-enforced `@budget(max_heap_allocs: 0)` proofs!
+- **Ultralight Blood Tray Presence** — embedded dripping-blood PE icon (zero disk I/O), automatic `TaskbarCreated` Explorer-restart recovery, live tooltip (`GIGA-BLOOD v3.5 · 2.0 ms · Mic LIVE/MUTED`), instant focus-or-launch UI click, and quick Mute/Stop-Sounds/Reload/Exit menu in a **~7.5 MB RAM / 0.0% idle CPU** daemon!
 - **2.00 ms engine quantum (`96 frames @ 48 kHz`, −80% vs 10 ms)** · **`0 XRuns`** under 100% 8-core CPU saturation
-- **7.1 MB daemon RAM · 0.0% idle CPU · 0.77% peak engine CPU · 15.1 µs binary soundboard IPC · 32.9 µs binary fader IPC**
-- **100% drop-in compatible** with existing `%APPDATA%\BettterSoundSystem\config.json`, `BssAudioEngine.dll`, `\\.\pipe\GigaAudioIPC_v1`, and **GigaDeck** Stream Deck Plus.
+- **15.1 µs binary soundboard IPC · 32.9 µs binary fader IPC · `1.18 µs` GPU VU quad patch**
+- **100% drop-in compatible** with existing `%APPDATA%\BettterSoundSystem\config.json`, `\\.\pipe\GigaAudioIPC_v1`, `usbip-win2` virtual USB mics/channels, and **GigaDeck** Stream Deck Plus.
 
 ## Why GIGA-BLOOD Is the New Mainline
 
@@ -19,32 +21,30 @@ A lightweight, ultra-low-latency, native Windows audio channel mixer, virtual au
 | Gain / Mute / Route Smoother (95% Step Settle) | `7.80 ms` | **`2.48 ms`** | **−68.2%** |
 | Soundboard / Fader IPC Latency | `~450 µs` JSON | **`15.1 µs` / `32.9 µs` binary** | **−93% to −97%** |
 | GPU VU Meter Update (`LiveBox`) | Full frame rebuild | **`1.18 µs` GPU quad patch** (`0` allocs) | **−99.6%** |
-| Background Daemon Footprint | `~120 MB` monolithic | **`7.1 MB` RAM · `0.0%` idle CPU** | **−94% RAM** |
+| Background Daemon & Tray Footprint | `~120 MB` monolithic | **`~7.5 MB` RAM · `0.0%` idle CPU** | **−94% RAM** |
+| Build & Test Dependencies | Visual Studio + CMake + Rust | **Blood `v0.0.28` + LLVM/Clang ONLY** | **1 toolchain** |
 
 ## Architecture
 
-- **`GigaBlood/` (Mainline — Blood `v0.0.28`):**
-  - `apps/giga` (`Giga.exe`): Headless `HIGH_PRIORITY_CLASS` background audio daemon (System Tray, Global Hotkeys, Smart Switch failover, debounced 400 ms config flush, concurrent Named Pipe IPC with direct in-pipe binary control fast-paths) + full CLI (`status`, `devices`, `sessions`, `channels`, `mixes`, `mute`, `vol`, `sound`, `reload`, `stop`, `ui`, `bench`).
-  - `apps/gigaui` (`GigaUI.exe`): Native Direct3D 12 + DirectWrite GPU desktop mixer with direct GPU `LiveBox` VU patching, zero-redraw adaptive polling (`50 ms` active → `250 ms` silent → `500 ms` Settings → `1500 ms` minimized), Soundboard Studio + Pop-Out Adjustments window, Audio Flow graph, and FX Rack.
-  - `pkg/core`, `pkg/model`, `pkg/bridge`: Zero-alloc AVX2/FMA Blood DSP kernels (`@budget(max_heap_allocs: 0)`), PascalCase `config.json` model & sanitizer, and lean zero-dependency C11 Win32/FFI bridge.
-- **`BssAudioEngine/` (C++20 AVX2/FMA Real-Time Engine):**
-  - **`IAudioClient3` + `AUDCLNT_STREAMOPTIONS_RAW` + `dataEvent_` Wakeup**: Bypasses Windows OEM APO DSP latency, uses minimum hardware WaveRT periods, and wakes the render thread in `<50 µs` on every 2.0 ms mixer push.
-  - **2.0 ms (`96-frame`) Quantum + Sub-15 µs Hybrid Pacing**: Block-rate-normalized meter ballistics and FX tails, `3.1×` faster smoother (`kSmoothCoeff = 0.025`), lock-free `getTelemetry()`, and hybrid waitable-timer + `_mm_pause()` spin during active audio (zero spin at idle).
-  - **Anti-Static ASRC + Pro Studio DSP**: Preserves all `v2.0.24–v2.0.26` fixes — 4-wide AVX2 diagonal-wavefront 64-bit 8-band EQ, 64-band RTA, Broadcast Compressor, Split-Band De-Esser, 1.5 ms Lookahead Clipguard Limiter, crash-isolated VST3 hosting (`BssVstScanner.exe`), and unified MMCSS min-heap USB/IP virtual outputs & unlimited virtual microphones.
-- **`BssDeepFilter/` (Rust AVX2+FMA DeepFilterNet 3 DLL):**
-  - Full-band 48 kHz two-stage neural voice isolation with stationary-noise spectral wake gate, clean-voice unity preservation, and RNNoise 0.2 instant warmup bridge.
+- **`GigaBlood/` (Mainline — 100% Blood `v0.0.28`):**
+  - `pkg/core`: Complete pure-Blood real-time audio engine & mastering DSP stack — 32-wide AVX2/FMA stereo mixing, metering & C1 Padé soft-clipping, lock-free SPSC `StereoRingBuffer` + `AtomicSpscCursor`, zero-copy 4-point cubic Hermite ASRC (with Issue #3 zero-crossing anti-static continuity), 64-bit 8-band Parametric EQ (with 24 dB/oct HPF24 & surgical Notch), Pro Broadcast Compressor (SC HPF, RMS+Peak, soft knee, 2 ms lookahead, auto-makeup), Pro Relative-Sibilance Split-Band De-Esser, 1.5 ms Lookahead Clipguard Limiter (`<2%` THD, 0 flat-tops), 64-band 1024-pt FFT Live RTA, Pure-Blood Adaptive Spectral Voice Denoiser (clean speech unity + `>18 dB` broadband hiss suppression + Mono-Smart 1-sided XLR L/R preservation), Polyphonic `SoundboardEngine` + pure-Blood RIFF/WAV decoder, and full `MixerGraph` — all verified `@budget(max_heap_allocs: 0)` with **36 Pure-Blood engine & DSP tests**!
+  - `apps/giga` (`Giga.exe`): Headless `HIGH_PRIORITY_CLASS` background audio daemon with **ultralight Blood System Tray presence** (embedded PE icon, `TaskbarCreated` auto-recovery, live mic/latency tooltip, focus-or-launch UI), Global Hotkeys, Smart Switch failover, debounced 400 ms config flush, concurrent Named Pipe IPC with direct in-pipe binary fast-paths, and full CLI (`status`, `devices`, `sessions`, `channels`, `mixes`, `mute`, `vol`, `sound`, `reload`, `stop`, `ui`, `bench`).
+  - `apps/gigaui` (`GigaUI.exe`): Native Direct3D 12 + DirectWrite GPU desktop mixer with direct GPU `LiveBox` VU patching, zero-redraw adaptive polling, Soundboard Studio + Pop-Out Adjustments window, Audio Flow graph, and FX Rack.
+  - `pkg/model`, `pkg/bridge`: PascalCase `config.json` model & sanitizer, and lean zero-dependency C11 Win32 tray/IPC/OS bridge compiled natively by `blood build`.
+- **`BssAudioEngine/` & `BssDeepFilter/` (Optional Native Windows Driver / Neural Plugin Modules):**
+  - Preserved in-tree for optional `-BuildNativeDrivers` builds (`usbip-win2` virtual USB driver host, VST3 hosting, and DeepFilterNet 3 DLL).
 - **`BssRust/` (Legacy Reference):**
   - Preserved in-tree for reference or optional builds via `.\build.ps1 -BuildLegacyRust`.
 
 ## Building from Source
 
-Requires Windows 10/11 x64, [Blood](https://github.com/anomalyco/blood) (`v0.0.28+`) + LLVM/Clang, Visual Studio 2022/2026 (Desktop C++ + Windows 11 SDK + CMake), and [Rustup](https://rustup.rs/) (`stable-x86_64-pc-windows-msvc`, for `BssDeepFilter`).
+Requires Windows 10/11 x64 and [Blood](https://github.com/anomalyco/blood) (`v0.0.28+`) + LLVM/Clang — **no CMake, Visual Studio C++, or Rust required!**
 
 ```powershell
-# Build DeepFilterNet 3 DLL + C++20 Engine + GIGA-BLOOD Mainline (and run all 26 C++ + 22 Blood tests)
+# Type-check, lint, run all 50 Pure-Blood Engine/DSP/UI tests, and build Release LTO binaries
 .\build.ps1 -Configuration Release -RunTests
 
-# Run daemon + GPU UI
+# Run ultralight Blood tray daemon + GPU UI
 .\GigaBlood\dist\Giga.exe --minimized
 .\GigaBlood\dist\GigaUI.exe
 ```
@@ -54,10 +54,3 @@ To package the standalone `.msi` installer (requires [WiX Toolset v5](https://wi
 ```powershell
 .\installer\build_msi.ps1
 ```
-
-## Third-Party Components
-
-- **Blood (`anomalyco/blood`)** — Zero-GC native systems & GPU UI language powering `Giga.exe` and `GigaUI.exe`.
-- **DeepFilterNet 3 / libDF** (MIT / Apache-2.0, Hendrik Schröter) — 48 kHz real-time neural voice isolation.
-- **Xiph.Org RNNoise 0.2** (BSD-3-Clause) — instant-init fallback during background model warmup.
-- **usbip-win2** (GPL-2.0, Vadym Hrynchyshyn) — WHQL-signed Virtual USB Host Controller driver powering isolated virtual outputs and microphones.

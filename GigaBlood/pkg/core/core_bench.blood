@@ -50,3 +50,50 @@ pub fn bench_eq_4band_wavefront_480(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+pub fn bench_full_pro_dsp_96(mut b: std.perf.Bencher) -> u64 {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    dsp_set_prefer_mono(mut dsp, true)
+    let p = dsp_default_params()
+    p.gate_enabled = true
+    p.eq_enabled = true
+    p.eq_bands[0] = EqBandSpec { enabled: true, filter_type: 5, frequency_hz: 80.0, gain_db: 0.0, q: 0.71 }
+    p.eq_bands[2] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 280.0, gain_db: -3.0, q: 1.4 }
+    p.eq_bands[5] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 4000.0, gain_db: 2.5, q: 1.2 }
+    p.de_esser_enabled = true
+    p.comp_enabled = true
+    p.limiter_enabled = true
+    dsp_set_params(mut dsp, p)
+
+    let buf = Vec.filled<f32>(192, 0.22)
+    let acc: u64 = 0
+    while b.step() {
+        dsp_process(mut dsp, mut buf, 96)
+        acc = acc.wrapping_add((abs_f32(buf[0]) * 1000.0).to_u64())
+    }
+    acc
+}
+
+pub fn bench_mixer_graph_7ch_4mix_96(mut b: std.perf.Bencher) -> u64 {
+    let m = mixer_new(48000, 96)
+    for c in 1i32..8i32 {
+        mixer_upsert_channel(mut m, c, if c == 7 { MIXER_SRC_MIC } else { MIXER_SRC_APPS }, 0.85, false)
+    }
+    for mx in 1i32..5i32 {
+        mixer_upsert_mix(mut m, mx, 1.0, false)
+        for c in 1i32..8i32 {
+            mixer_set_cell(mut m, c, mx, CellRoute.Live, 0.85)
+        }
+    }
+    mixer_set_monitor(mut m, 1, 1.0, false)
+    let src = Vec.filled<f32>(192, 0.2)
+    let acc: u64 = 0
+    while b.step() {
+        let _ = mixer_feed_channel(mut m, 1, src, 96)
+        let _ = mixer_feed_channel(mut m, 7, src, 96)
+        mixer_process_block(mut m, 96)
+        acc = acc.wrapping_add((abs_f32(m.monitor_buf[0]) * 1000.0).to_u64())
+    }
+    acc
+}

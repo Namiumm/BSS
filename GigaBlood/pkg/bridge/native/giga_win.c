@@ -1296,13 +1296,19 @@ int32_t giga_ipc_client_call(const uint8_t *req, uint64_t req_len, uint8_t *out_
 #define WM_GIGA_TRAY     (WM_APP + 10)
 #define WM_GIGA_REG_HK   (WM_APP + 11)
 #define WM_GIGA_CLR_HK   (WM_APP + 12)
+#define WM_GIGA_TRAY_TIP (WM_APP + 13)
 #define ID_TRAY_SHOW     1001
 #define ID_TRAY_MUTE_MIC 1002
 #define ID_TRAY_STOP_SB  1003
 #define ID_TRAY_EXIT     1004
+#define ID_TRAY_RELOAD   1005
 
 static HANDLE g_mutex_handle = NULL;
 static HWND   g_tray_hwnd = NULL;
+static HICON  g_tray_icon = NULL;
+static UINT   g_wm_taskbar_created = 0;
+static volatile LONG g_tray_mic_muted = 0;
+static volatile LONG g_tray_latency_x10 = 20;
 static HANDLE g_tray_thread = NULL;
 static HANDLE g_tray_ev = NULL;
 static HANDLE g_tray_ready_ev = NULL;
@@ -1359,6 +1365,11 @@ typedef struct {
 } HotkeyReq;
 
 static HICON load_giga_icon_size(int px) {
+    // 1. Prefer the dripping-blood Giga icon embedded directly in the PE resource (zero disk I/O!)
+    HICON embedded = (HICON)LoadImageW(
+        GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, px, px, LR_DEFAULTCOLOR);
+    if (embedded) return embedded;
+
     wchar_t self[MAX_PATH] = {0};
     wchar_t sib1[MAX_PATH] = {0};
     wchar_t sib2[MAX_PATH] = {0};
@@ -1385,23 +1396,62 @@ static HICON load_giga_icon_size(int px) {
     return LoadIconW(NULL, IDI_APPLICATION);
 }
 
+static void format_tray_tooltip(wchar_t *dst, size_t cap) {
+    LONG muted = InterlockedCompareExchange(&g_tray_mic_muted, 0, 0);
+    LONG lat10 = InterlockedCompareExchange(&g_tray_latency_x10, 0, 0);
+    if (lat10 <= 0) lat10 = 20;
+    _snwprintf(
+        dst, cap,
+        L"GIGA-BLOOD v3.5 \u00b7 %ld.%ld ms \u00b7 Mic %ls",
+        lat10 / 10, lat10 % 10,
+        muted ? L"MUTED" : L"LIVE");
+    dst[cap - 1] = L'\0';
+}
+
+static void apply_tray_icon(HWND hwnd, DWORD action) {
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = (action == NIM_ADD) ? (NIF_ICON | NIF_MESSAGE | NIF_TIP) : NIF_TIP;
+    nid.uCallbackMessage = WM_GIGA_TRAY;
+    nid.hIcon = g_tray_icon;
+    format_tray_tooltip(nid.szTip, 128);
+    Shell_NotifyIconW(action, &nid);
+}
+
 static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_wm_taskbar_created != 0 && msg == g_wm_taskbar_created) {
+        // Explorer restarted -> instantly restore the ultralight Blood tray icon!
+        apply_tray_icon(hwnd, NIM_ADD);
+        return 0;
+    }
     if (msg == WM_GIGA_TRAY) {
         if (lp == WM_LBUTTONDBLCLK || lp == WM_LBUTTONUP) {
             push_tray_event(1);
-        } else if (lp == WM_RBUTTONUP) {
+        } else if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
+            LONG muted = InterlockedCompareExchange(&g_tray_mic_muted, 0, 0);
             HMENU menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, ID_TRAY_SHOW, L"Open GIGA-BLOOD Mixer");
-            AppendMenuW(menu, MF_STRING, ID_TRAY_MUTE_MIC, L"Toggle Mic Mute");
+            SetMenuDefaultItem(menu, ID_TRAY_SHOW, FALSE);
+            AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(menu, MF_STRING | (muted ? MF_CHECKED : 0), ID_TRAY_MUTE_MIC,
+                        muted ? L"Mic Muted (Click to Unmute)" : L"Mute Mic");
             AppendMenuW(menu, MF_STRING, ID_TRAY_STOP_SB, L"Stop All Sounds");
+            AppendMenuW(menu, MF_STRING, ID_TRAY_RELOAD, L"Reload Config");
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"Exit GIGA-BLOOD");
             POINT pt;
             GetCursorPos(&pt);
             SetForegroundWindow(hwnd);
-            TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+            TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, NULL);
+            PostMessageW(hwnd, WM_NULL, 0, 0);
             DestroyMenu(menu);
         }
+        return 0;
+    } else if (msg == WM_GIGA_TRAY_TIP) {
+        apply_tray_icon(hwnd, NIM_MODIFY);
         return 0;
     } else if (msg == WM_COMMAND) {
         WORD id = LOWORD(wp);
@@ -1409,6 +1459,7 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (id == ID_TRAY_MUTE_MIC) push_tray_event(2);
         else if (id == ID_TRAY_STOP_SB) push_tray_event(3);
         else if (id == ID_TRAY_EXIT) push_tray_event(4);
+        else if (id == ID_TRAY_RELOAD) push_tray_event(6);
         return 0;
     } else if (msg == WM_HOTKEY) {
         push_tray_event((int32_t)wp);
@@ -1433,6 +1484,10 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         nid.hWnd = hwnd;
         nid.uID = 1;
         Shell_NotifyIconW(NIM_DELETE, &nid);
+        if (g_tray_icon) {
+            DestroyIcon(g_tray_icon);
+            g_tray_icon = NULL;
+        }
         PostQuitMessage(0);
         return 0;
     }
@@ -1441,6 +1496,7 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static DWORD WINAPI tray_thread_fn(LPVOID param) {
     (void)param;
+    g_wm_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc;
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = tray_wnd_proc;
@@ -1448,19 +1504,16 @@ static DWORD WINAPI tray_thread_fn(LPVOID param) {
     wc.lpszClassName = L"GigaBloodTrayClass";
     RegisterClassW(&wc);
 
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"GigaBloodTray", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
+    // Zero-size hidden WS_POPUP window (never visible, receives TaskbarCreated broadcasts!)
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW, wc.lpszClassName, L"GigaBloodTray",
+        WS_POPUP, 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
     g_tray_hwnd = hwnd;
 
-    NOTIFYICONDATAW nid;
-    memset(&nid, 0, sizeof(nid));
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = hwnd;
-    nid.uID = 1;
-    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    nid.uCallbackMessage = WM_GIGA_TRAY;
-    nid.hIcon = load_giga_icon_size(32);
-    wcsncpy(nid.szTip, L"GIGA-BLOOD v3.5 — Zero-GC AVX2 Audio Mixer", 127);
-    Shell_NotifyIconW(NIM_ADD, &nid);
+    int icon_px = GetSystemMetrics(SM_CXSMICON);
+    if (icon_px < 16) icon_px = 16;
+    g_tray_icon = load_giga_icon_size(icon_px);
+    apply_tray_icon(hwnd, NIM_ADD);
 
     if (g_tray_ready_ev) SetEvent(g_tray_ready_ev);
 
@@ -1471,6 +1524,44 @@ static DWORD WINAPI tray_thread_fn(LPVOID param) {
     }
     g_tray_hwnd = NULL;
     return 0;
+}
+
+void giga_win_tray_set_status(int32_t mic_muted, float latency_ms) {
+    LONG m = mic_muted ? 1 : 0;
+    LONG l10 = (latency_ms > 0.1f && latency_ms < 500.0f) ? (LONG)(latency_ms * 10.0f + 0.5f) : 20;
+    LONG prev_m = InterlockedExchange(&g_tray_mic_muted, m);
+    LONG prev_l = InterlockedExchange(&g_tray_latency_x10, l10);
+    if (g_tray_hwnd && (prev_m != m || prev_l != l10)) {
+        PostMessageW(g_tray_hwnd, WM_GIGA_TRAY_TIP, 0, 0);
+    }
+}
+
+static BOOL CALLBACK enum_focus_gigaui_cb(HWND hwnd, LPARAM lp) {
+    if (!IsWindow(hwnd)) return TRUE;
+    wchar_t title[128] = {0};
+    if (GetWindowTextW(hwnd, title, 127) > 0) {
+        if (wcsstr(title, L"GIGA-BLOOD") != NULL || wcsstr(title, L"GigaBlood") != NULL) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (pid != GetCurrentProcessId()) {
+                ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+                SetForegroundWindow(hwnd);
+                *(int32_t *)lp = 1;
+                return FALSE;
+            }
+        }
+    }
+    return TRUE;
+}
+
+int32_t giga_win_launch_sibling(const uint8_t *exe, uint64_t exe_len, const uint8_t *args, uint64_t args_len);
+
+int32_t giga_win_focus_or_launch_ui(void) {
+    int32_t focused = 0;
+    EnumWindows(enum_focus_gigaui_cb, (LPARAM)&focused);
+    if (focused) return 1;
+    const uint8_t exe[] = "GigaUI.exe";
+    return giga_win_launch_sibling(exe, 10, NULL, 0);
 }
 
 int32_t giga_win_try_acquire_mutex(const uint8_t *name, uint64_t len) {
@@ -1683,7 +1774,7 @@ int32_t giga_win_tray_start(void) {
     if (!g_ev_cs_init) { InitializeCriticalSection(&g_ev_cs); g_ev_cs_init = 1; }
     if (!g_tray_ev) g_tray_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!g_tray_ready_ev) g_tray_ready_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_tray_thread = CreateThread(NULL, 65536, tray_thread_fn, NULL, 0, NULL);
+    g_tray_thread = CreateThread(NULL, 32768, tray_thread_fn, NULL, 0, NULL);
     if (g_tray_ready_ev) WaitForSingleObject(g_tray_ready_ev, 500);
     return g_tray_hwnd ? 1 : 0;
 }

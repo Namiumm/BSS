@@ -120,6 +120,20 @@ priv fn heal_config_devices(mut cfg: giga_model.MixerConfig, devs: Vec<giga_mode
     changed
 }
 
+priv fn sync_tray_status(cfg: giga_model.MixerConfig) needs { giga_bridge.NativeWin } {
+    let mic_muted = for i in 0u64..cfg.channels.len() {
+        if cfg.channels[i].source_type == 1 && cfg.channels[i].muted {
+            break true
+        }
+    } else {
+        false
+    }
+    let sr = if cfg.settings.sample_rate > 0 { cfg.settings.sample_rate.to_f32() } else { 48000.0 }
+    let bf = if cfg.settings.buffer_frames > 0 { cfg.settings.buffer_frames.to_f32() } else { 96.0 }
+    let lat_ms = bf * 1000.0 / sr
+    giga_bridge.NativeWin.win_tray_set_status(if mic_muted { 1 } else { 0 }, lat_ms)
+}
+
 priv fn toggle_mic_mute(mut cfg: giga_model.MixerConfig) -> bool needs { giga_bridge.NativeWin } {
     let touched = false
     for i in 0u64..cfg.channels.len() {
@@ -130,6 +144,9 @@ priv fn toggle_mic_mute(mut cfg: giga_model.MixerConfig) -> bool needs { giga_br
             cfg.channels[i] = ch
             touched = true
         }
+    }
+    if touched {
+        sync_tray_status(cfg)
     }
     touched
 }
@@ -564,7 +581,7 @@ priv fn run_daemon(start_minimized: bool, force_show: bool) -> u8 needs { std.sy
 
     if !giga_bridge.try_acquire_mutex("Global\\GigaBloodDaemon_v1") {
         if !start_minimized || force_show {
-            let _ = giga_bridge.launch_sibling("GigaUI.exe", "")
+            let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
         }
         return 0
     }
@@ -584,12 +601,13 @@ priv fn run_daemon(start_minimized: bool, force_show: bool) -> u8 needs { std.sy
 
     let _ = giga_bridge.NativeWin.ipc_server_start()
     let _ = giga_bridge.NativeWin.win_tray_start()
+    sync_tray_status(cfg)
     let bindings = giga_model.collect_hotkey_bindings(cfg)
     giga_bridge.register_hotkeys(bindings)
 
     let should_open_ui = force_show || (!start_minimized && !cfg.settings.start_minimized)
     if should_open_ui {
-        let _ = giga_bridge.launch_sibling("GigaUI.exe", "")
+        let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
     }
 
     // Lean reusable zero-alloc IPC scratch buffers (-75% capacity: 128 KB -> 32 KB total!)
@@ -619,19 +637,21 @@ priv fn run_daemon(start_minimized: bool, force_show: bool) -> u8 needs { std.sy
                 }
             }
             let (bin_handled, bin_mutated) = try_handle_binary_ctrl_ipc(ipc_rx, n_req, mut cfg)
-            if bin_handled {
-                if bin_mutated {
-                    cfg_dirty = true
-                    dirty_since_ns = std.sys.Clock.now()
-                }
-                continue
-            }
-            let raw = giga_bridge.ipc_bytes_to_str(ipc_rx, n_req)
-            let (want_stop, mutated) = handle_raw_ipc(raw, mut cfg, cfg_path, mut bindings, mut ipc_tx)
-            if mutated {
+        if bin_handled {
+            if bin_mutated {
+                sync_tray_status(cfg)
                 cfg_dirty = true
                 dirty_since_ns = std.sys.Clock.now()
             }
+            continue
+        }
+        let raw = giga_bridge.ipc_bytes_to_str(ipc_rx, n_req)
+        let (want_stop, mutated) = handle_raw_ipc(raw, mut cfg, cfg_path, mut bindings, mut ipc_tx)
+        if mutated {
+            sync_tray_status(cfg)
+            cfg_dirty = true
+            dirty_since_ns = std.sys.Clock.now()
+        }
             if want_stop {
                 running = false
                 break
@@ -646,7 +666,7 @@ priv fn run_daemon(start_minimized: bool, force_show: bool) -> u8 needs { std.sy
         if ev == giga_bridge.TRAY_EVENT_IPC_READY {
             continue
         } else if ev == giga_bridge.TRAY_EVENT_SHOW_UI {
-            let _ = giga_bridge.launch_sibling("GigaUI.exe", "")
+            let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
         } else if ev == giga_bridge.TRAY_EVENT_TOGGLE_MIC {
             if toggle_mic_mute(mut cfg) {
                 cfg_dirty = true
@@ -654,11 +674,22 @@ priv fn run_daemon(start_minimized: bool, force_show: bool) -> u8 needs { std.sy
             }
         } else if ev == giga_bridge.TRAY_EVENT_STOP_SOUNDS {
             giga_bridge.NativeWin.eng_soundboard_stop_all()
+        } else if ev == giga_bridge.TRAY_EVENT_RELOAD {
+            let fresh_opt: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(cfg_path)
+            if fresh_opt is .Some(fresh) {
+                cfg = fresh
+                giga_bridge.push_all_routing(cfg)
+                giga_bridge.sync_soundboard_pads(cfg)
+                bindings = giga_model.collect_hotkey_bindings(cfg)
+                giga_bridge.register_hotkeys(bindings)
+                sync_tray_status(cfg)
+            }
         } else if ev == giga_bridge.TRAY_EVENT_EXIT {
             running = false
             continue
         } else if ev >= 100 {
             if execute_hotkey(mut cfg, bindings, ev) {
+                sync_tray_status(cfg)
                 cfg_dirty = true
                 dirty_since_ns = std.sys.Clock.now()
             }
@@ -894,6 +925,30 @@ priv fn cmd_bench() -> u8 needs { std.sys.Clock, std.sys.Stdio } {
     let us_bq = (dt_bq_ns.to_f64() / iters.to_f64()) / 1000.0
     let cpu_bq = (us_bq / 10000.0) * 100.0
     println("  ${ROSE}64-bit f64x2 Lookahead Biquad EQ  :${RST} ${us_bq} us/block (${cpu_bq}% of 10ms budget)")
+
+    // 4. Pure-Blood 2.0 ms (96-frame) Full Pro DSP Chain (Gate + 8-band 64-bit EQ + De-Esser + Comp + Clipguard)
+    let dsp = giga_core.dsp_new()
+    giga_core.dsp_prepare(mut dsp, 48000.0)
+    giga_core.dsp_set_prefer_mono(mut dsp, true)
+    let dp = giga_core.dsp_default_params()
+    dp.gate_enabled = true
+    dp.eq_enabled = true
+    dp.eq_bands[0] = giga_core.EqBandSpec { enabled: true, filter_type: 5, frequency_hz: 80.0, gain_db: 0.0, q: 0.71 }
+    dp.eq_bands[2] = giga_core.EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 280.0, gain_db: -3.0, q: 1.4 }
+    dp.eq_bands[5] = giga_core.EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 4000.0, gain_db: 2.5, q: 1.2 }
+    dp.de_esser_enabled = true
+    dp.comp_enabled = true
+    dp.limiter_enabled = true
+    giga_core.dsp_set_params(mut dsp, dp)
+    let buf96 = Vec.filled<f32>(192, 0.22)
+    let t3 = std.sys.Clock.now()
+    for _ in 0u64..iters {
+        giga_core.dsp_process(mut dsp, mut buf96, 96)
+    }
+    let dt_dsp_ns = std.sys.Clock.now() - t3
+    let us_dsp = (dt_dsp_ns.to_f64() / iters.to_f64()) / 1000.0
+    let cpu_dsp = (us_dsp / 2000.0) * 100.0
+    println("  ${ROSE}Pure-Blood Full Pro DSP (96 fr)   :${RST} ${us_dsp} us/block (${cpu_dsp}% of 2.0ms budget)")
     0
 }
 

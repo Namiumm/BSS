@@ -1,0 +1,166 @@
+/// Lock-free Single-Producer Single-Consumer (SPSC) stereo float32 ring buffer
+/// & cache-line-padded atomic SPSC cursor pair in pure Blood v0.0.28.
+namespace giga_core
+
+/// Cache-line-separated atomic SPSC cursor pair for lock-free concurrent audio queues.
+/// Consumer-safe `clear()` advances `read_pos` to `write_pos` without mutating `write_pos`,
+/// eliminating wrap-around underflow when producer is concurrently writing!
+pub struct AtomicSpscCursor {
+    pub capacity: u64
+    pub mask: u64
+    pub read_pos: std.sync.CachePadded<std.sync.Atomic<u64>>
+    pub write_pos: std.sync.CachePadded<std.sync.Atomic<u64>>
+}
+
+pub fn spsc_cursor_new(capacity_frames: u64) -> AtomicSpscCursor {
+    let cap: u64 = 1024
+    while cap < capacity_frames && cap < 1_048_576 {
+        cap = cap << 1u64
+    }
+    AtomicSpscCursor {
+        capacity: cap,
+        mask: cap - 1,
+        read_pos: std.sync.CachePadded.new(std.sync.Atomic.new<u64>(0u64)),
+        write_pos: std.sync.CachePadded.new(std.sync.Atomic.new<u64>(0u64)),
+    }
+}
+
+@overflow(wrap)
+pub fn spsc_available_read(c: AtomicSpscCursor) -> u64 {
+    let w = c.write_pos.value.load(std.sync.Ordering.Acquire)
+    let r = c.read_pos.value.load(std.sync.Ordering.Relaxed)
+    w.wrapping_sub(r)
+}
+
+@overflow(wrap)
+pub fn spsc_available_write(c: AtomicSpscCursor) -> u64 {
+    let w = c.write_pos.value.load(std.sync.Ordering.Relaxed)
+    let r = c.read_pos.value.load(std.sync.Ordering.Acquire)
+    c.capacity.wrapping_sub(w.wrapping_sub(r))
+}
+
+/// Consumer-safe clear: advances `read_pos` to `write_pos` without touching `write_pos`.
+pub fn spsc_clear(c: AtomicSpscCursor) {
+    let w = c.write_pos.value.load(std.sync.Ordering.Acquire)
+    c.read_pos.value.store(w, std.sync.Ordering.Release)
+}
+
+/// Only call when both producer and consumer are stopped.
+pub fn spsc_reset_stopped(c: AtomicSpscCursor) {
+    c.read_pos.value.store(0u64, std.sync.Ordering.Relaxed)
+    c.write_pos.value.store(0u64, std.sync.Ordering.Release)
+}
+
+pub fn spsc_advance_write(c: AtomicSpscCursor, frames: u64) -> u64 {
+    let avail = spsc_available_write(c)
+    let n = std.num.min(frames, avail)
+    if n == 0 { return 0 }
+    let w = c.write_pos.value.load(std.sync.Ordering.Relaxed)
+    c.write_pos.value.store(w.wrapping_add(n), std.sync.Ordering.Release)
+    n
+}
+
+pub fn spsc_advance_read(c: AtomicSpscCursor, frames: u64) -> u64 {
+    let avail = spsc_available_read(c)
+    let n = std.num.min(frames, avail)
+    if n == 0 { return 0 }
+    let r = c.read_pos.value.load(std.sync.Ordering.Relaxed)
+    c.read_pos.value.store(r.wrapping_add(n), std.sync.Ordering.Release)
+    n
+}
+
+/// Zero-allocation Stereo Float32 Ring Buffer (power-of-two capacity in stereo frames).
+pub struct StereoRingBuffer {
+    pub capacity: u64
+    pub mask: u64
+    pub data: Vec<f32>
+    pub read_pos: u64
+    pub write_pos: u64
+}
+
+pub fn ring_buffer_new(capacity_frames: u64) -> StereoRingBuffer {
+    let cap: u64 = 1024
+    while cap < capacity_frames && cap < 1_048_576 {
+        cap = cap << 1u64
+    }
+    StereoRingBuffer {
+        capacity: cap,
+        mask: cap - 1,
+        data: Vec.filled<f32>(cap * 2, 0.0),
+        read_pos: 0,
+        write_pos: 0,
+    }
+}
+
+pub fn ring_clear(mut rb: StereoRingBuffer) {
+    rb.read_pos = rb.write_pos
+}
+
+pub fn ring_reset_stopped(mut rb: StereoRingBuffer) {
+    rb.read_pos = 0
+    rb.write_pos = 0
+}
+
+@overflow(wrap)
+pub fn ring_available_read(rb: StereoRingBuffer) -> u64 {
+    rb.write_pos.wrapping_sub(rb.read_pos)
+}
+
+@overflow(wrap)
+pub fn ring_available_write(rb: StereoRingBuffer) -> u64 {
+    rb.capacity.wrapping_sub(rb.write_pos.wrapping_sub(rb.read_pos))
+}
+
+@overflow(wrap)
+pub fn ring_write(mut rb: StereoRingBuffer, interleaved: [f32], frames: u64) -> u64 {
+    let in_frames = std.num.min(frames, interleaved.len() / 2)
+    let avail = ring_available_write(rb)
+    let to_write = std.num.min(in_frames, avail)
+    if to_write == 0 { return 0 }
+
+    let idx = rb.write_pos & rb.mask
+    let first = std.num.min(to_write, rb.capacity - idx)
+    let dst_off = idx * 2
+    let n1 = first * 2
+    for i in 0u64..n1 {
+        rb.data[dst_off + i] = interleaved[i]
+    }
+    if to_write > first {
+        let rem = (to_write - first) * 2
+        for i in 0u64..rem {
+            rb.data[i] = interleaved[n1 + i]
+        }
+    }
+    rb.write_pos = rb.write_pos.wrapping_add(to_write)
+    to_write
+}
+
+@overflow(wrap)
+pub fn ring_read(mut rb: StereoRingBuffer, mut out_interleaved: [f32], frames: u64) -> u64 {
+    let cap_frames = std.num.min(frames, out_interleaved.len() / 2)
+    let avail = ring_available_read(rb)
+    let to_read = std.num.min(cap_frames, avail)
+    if to_read == 0 { return 0 }
+
+    let idx = rb.read_pos & rb.mask
+    let first = std.num.min(to_read, rb.capacity - idx)
+    let src_off = idx * 2
+    let n1 = first * 2
+    for i in 0u64..n1 {
+        out_interleaved[i] = rb.data[src_off + i]
+    }
+    if to_read > first {
+        let rem = (to_read - first) * 2
+        for i in 0u64..rem {
+            out_interleaved[n1 + i] = rb.data[i]
+        }
+    }
+    rb.read_pos = rb.read_pos.wrapping_add(to_read)
+    to_read
+}
+
+pub fn ring_discard(mut rb: StereoRingBuffer, frames: u64) {
+    let avail = ring_available_read(rb)
+    let skip = std.num.min(frames, avail)
+    rb.read_pos = rb.read_pos.wrapping_add(skip)
+}

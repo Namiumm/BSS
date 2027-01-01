@@ -2,6 +2,7 @@
 /// PCM16 conversion, 4-point cubic Hermite ASRC resampler, and 64-bit DF2T biquad DSP core.
 Package {
     name: "giga_core"
-    version: "3.0.0"
+    version: "3.5.0"
     caps: []
+    test_caps: [.Scheduler]
 }

@@ -64,6 +64,8 @@ Package {
             "giga_win_tray_start",
             "giga_win_tray_stop",
             "giga_win_tray_poll_event",
+            "giga_win_tray_set_status",
+            "giga_win_focus_or_launch_ui",
             "giga_win_register_hotkey",
             "giga_win_clear_hotkeys",
             "giga_win_launch_sibling",
