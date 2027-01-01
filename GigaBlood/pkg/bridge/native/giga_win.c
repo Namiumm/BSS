@@ -1444,13 +1444,14 @@ int32_t giga_ipc_client_call(const uint8_t *req, uint64_t req_len, uint8_t *out_
 #define ID_TRAY_STOP_SB  1003
 #define ID_TRAY_EXIT     1004
 #define ID_TRAY_RELOAD   1005
-#define ID_TRAY_WATCHDOG 2001
+#define ID_TRAY_RETRY    2001
 
 static HANDLE g_mutex_handle = NULL;
 static HWND   g_tray_hwnd = NULL;
 static HICON  g_tray_icon = NULL;
 static UINT   g_wm_taskbar_created = 0;
 static int    g_tray_icon_added = 0;
+static int    g_tray_retry_armed = 0;
 static volatile LONG g_tray_mic_muted = 0;
 static volatile LONG g_tray_latency_x10 = 20;
 static HANDLE g_tray_thread = NULL;
@@ -1552,6 +1553,21 @@ static void format_tray_tooltip(wchar_t *dst, size_t cap) {
     dst[cap - 1] = L'\0';
 }
 
+static void disarm_tray_retry(HWND hwnd) {
+    if (g_tray_retry_armed && hwnd) {
+        KillTimer(hwnd, ID_TRAY_RETRY);
+        g_tray_retry_armed = 0;
+    }
+}
+
+static void arm_tray_retry(HWND hwnd) {
+    if (!g_tray_retry_armed && hwnd) {
+        if (SetTimer(hwnd, ID_TRAY_RETRY, 1000, NULL) != 0) {
+            g_tray_retry_armed = 1;
+        }
+    }
+}
+
 static BOOL apply_tray_icon(HWND hwnd, DWORD action) {
     NOTIFYICONDATAW nid;
     memset(&nid, 0, sizeof(nid));
@@ -1566,10 +1582,15 @@ static BOOL apply_tray_icon(HWND hwnd, DWORD action) {
     if (action == NIM_ADD) {
         g_tray_icon_added = ok ? 1 : 0;
     } else if (action == NIM_MODIFY && !ok) {
-        // Shell dropped the icon (Explorer restart, logon race, or display reconnect) -> re-add immediately!
+        // Natural status update detected dropped icon -> re-add immediately!
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         ok = Shell_NotifyIconW(NIM_ADD, &nid);
         g_tray_icon_added = ok ? 1 : 0;
+    }
+    if (g_tray_icon_added) {
+        disarm_tray_retry(hwnd);
+    } else {
+        arm_tray_retry(hwnd);
     }
     return ok;
 }
@@ -1581,23 +1602,23 @@ static void ensure_tray_icon_present(HWND hwnd) {
         if (icon_px < 16) icon_px = 16;
         g_tray_icon = load_giga_icon_size(icon_px);
     }
-    if (!g_tray_icon_added) {
-        apply_tray_icon(hwnd, NIM_ADD);
-    } else {
-        // Verify shell still holds our icon; apply_tray_icon auto-falls back to NIM_ADD if dropped!
-        apply_tray_icon(hwnd, NIM_MODIFY);
-    }
+    apply_tray_icon(hwnd, g_tray_icon_added ? NIM_MODIFY : NIM_ADD);
 }
 
 static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (g_wm_taskbar_created != 0 && msg == g_wm_taskbar_created) {
-        // Explorer restarted -> instantly restore the ultralight Blood tray icon!
+        // OS-pushed Explorer restart event -> re-add immediately (zero polling!)
         g_tray_icon_added = 0;
         apply_tray_icon(hwnd, NIM_ADD);
         return 0;
     }
-    if (msg == WM_TIMER && wp == ID_TRAY_WATCHDOG) {
-        ensure_tray_icon_present(hwnd);
+    if (msg == WM_TIMER && wp == ID_TRAY_RETRY) {
+        // Only fires during boot/Explorer startup races until NIM_ADD succeeds, then disarms permanently!
+        if (g_tray_icon_added) {
+            disarm_tray_retry(hwnd);
+        } else {
+            ensure_tray_icon_present(hwnd);
+        }
         return 0;
     }
     if (msg == WM_GIGA_TRAY) {
@@ -1651,7 +1672,7 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hk_count = 0;
         return 0;
     } else if (msg == WM_DESTROY) {
-        KillTimer(hwnd, ID_TRAY_WATCHDOG);
+        disarm_tray_retry(hwnd);
         NOTIFYICONDATAW nid;
         memset(&nid, 0, sizeof(nid));
         nid.cbSize = sizeof(nid);
@@ -1689,10 +1710,10 @@ static DWORD WINAPI tray_thread_fn(LPVOID param) {
     if (icon_px < 16) icon_px = 16;
     g_tray_icon = load_giga_icon_size(icon_px);
     g_tray_icon_added = 0;
+    g_tray_retry_armed = 0;
+    // Zero-polling steady state: if NIM_ADD succeeds, NO timer is ever armed (0 wakeups/hr, 0.000% CPU)!
+    // Only arms a temporary 1s retry timer if Shell_TrayWnd isn't ready yet, disarming as soon as it succeeds.
     apply_tray_icon(hwnd, NIM_ADD);
-    // 5-second self-healing watchdog: guarantees tray icon appears after slow Windows logon
-    // and auto-recovers if Windows Shell/Explorer ever drops the notification icon!
-    SetTimer(hwnd, ID_TRAY_WATCHDOG, 5000, NULL);
 
     if (g_tray_ready_ev) SetEvent(g_tray_ready_ev);
 
