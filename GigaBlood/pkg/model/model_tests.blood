@@ -1,0 +1,130 @@
+namespace giga_model
+
+test "default config creates 7 channels, 4 mixes, 28 cells and sanitizes cleanly" {
+    let cfg = create_default_config("{render-1}", "{mic-1}")
+    assert cfg.channels.len() == 7
+    assert cfg.mixes.len() == 4
+    assert cfg.cells.len() == 28
+    assert cfg.monitor_device_id == "{render-1}"
+    assert cfg.channels[6].device_id == "{mic-1}"
+    assert channel_has_any_fx(cfg.channels[6])
+    assert !channel_has_any_fx(cfg.channels[0])
+
+    let c_mic_personal = find_cell(cfg, 7, 1)
+    assert c_mic_personal is .Some(cell) && cell.routed && cell.muted
+
+    let c_mic_discord = find_cell(cfg, 7, 2)
+    assert c_mic_discord is .Some(cell) && cell.routed && !cell.muted
+}
+
+test "sanitize clamps NaN, invalid sample rates, pads EQ bands, and reconciles IDs" {
+    let cfg = create_default_config("", "")
+    let nan: f32 = 0.0 / 0.0
+    cfg.settings.sample_rate = 12345
+    cfg.settings.buffer_frames = 50
+    cfg.monitor_volume = nan
+    cfg.monitor_mix_id = 999
+    cfg.next_channel_id = 1
+    let ch0 = cfg.channels[0].clone()
+    ch0.master_volume = 99.0
+    ch0.dsp.eq_bands = []
+    ch0.dsp.gain_db = nan
+    cfg.channels[0] = ch0
+
+    sanitize_config(mut cfg)
+    assert cfg.settings.sample_rate == 48000
+    assert cfg.settings.buffer_frames == 64
+    let def_cfg = create_default_config("", "")
+    assert def_cfg.settings.buffer_frames == 96
+    assert cfg.monitor_volume == 1.0
+    assert cfg.monitor_mix_id == 1
+    assert cfg.next_channel_id == 8
+    assert cfg.channels[0].master_volume == 1.5
+    assert cfg.channels[0].dsp.eq_bands.len() == 8
+    assert cfg.channels[0].dsp.gain_db == 0.0
+}
+
+test "hermetic MemFs JSON config save and load roundtrip with PascalCase keys" {
+    provide { std.sys.MemFs } {
+        let cfg = create_default_config("{headset-guid}", "{usb-mic-guid}")
+        cfg.active_profile_name = "Giga Blood Profile"
+        save_config_to_path(cfg, "BettterSoundSystem/config.json")?
+
+        let raw = std.sys.Fs.read_text("BettterSoundSystem/config.json")?
+        assert raw.contains("\"ActiveProfileName\"")
+        assert raw.contains("\"MonitorMixId\"")
+        assert raw.contains("\"UseUsbVirtualMic\"")
+        assert raw.contains("\"SampleRate\"")
+
+        let loaded = load_config_from_path("BettterSoundSystem/config.json")?
+        assert loaded.active_profile_name == "Giga Blood Profile"
+        assert loaded.channels.len() == 7
+        assert loaded.mixes.len() == 4
+        assert loaded.cells.len() == 28
+    }
+}
+
+test "smart switch resolves highest-priority connected render device" {
+    let cfg = create_default_config("", "")
+    cfg.settings.smart_switch_enabled = true
+    cfg.settings.smart_switch_priority_ids = ["{xm6-bt}", "{laptop-speakers}"]
+
+    let avail1: Vec<str> = ["{laptop-speakers}", "{hdmi-monitor}"]
+    assert resolve_smart_switch(cfg, avail1) is .Some(dev) && dev == "{laptop-speakers}"
+
+    let avail2: Vec<str> = ["{laptop-speakers}", "{XM6-BT}"]
+    assert resolve_smart_switch(cfg, avail2) is .Some(dev) && dev == "{XM6-BT}"
+
+    cfg.settings.smart_switch_enabled = false
+    assert resolve_smart_switch(cfg, avail2) is .None
+}
+
+test "hotkey collection and channel lookup by id or name" {
+    let cfg = create_default_config("", "")
+    let mic = cfg.channels[6].clone()
+    mic.mute_hotkey = "Ctrl+Shift+M"
+    cfg.channels[6] = mic
+    cfg.settings.stop_all_sounds_hotkey = "Ctrl+Shift+S"
+
+    let bindings = collect_hotkey_bindings(cfg)
+    assert bindings.len() == 2
+    assert bindings[0].combo == "Ctrl+Shift+M"
+    assert bindings[1].combo == "Ctrl+Shift+S"
+
+    assert find_channel_index(cfg, "7") is .Some(6)
+    assert find_channel_index(cfg, "mic") is .Some(6)
+    assert find_channel_index(cfg, "Discord") is .Some(3)
+}
+
+test "IPC envelope and reply JSON roundtrip" {
+    let req = IpcEnvelope { op: "channel_set_volume", id_a: 2, val_f: 0.75, flag: false }
+    let enc = std.json.encode<IpcEnvelope>(req)
+    let dec = std.json.decode<IpcEnvelope>(enc)?
+    assert dec.op == "channel_set_volume"
+    assert dec.id_a == 2
+    assert giga_core.abs_f32(dec.val_f - 0.75) < 1.0e-5
+}
+
+test "legacy GigaDeck Stream Deck IPC frames decode and encode identically" {
+    let raw_ch = "{\"ChannelSetVolume\":{\"ch_id\":7,\"vol\":0.85,\"muted\":1}}"
+    let dec_ch = std.json.decode<LegacyChannelVolReq>(raw_ch)?
+    assert dec_ch.channel_set_volume.ch_id == 7
+    assert giga_core.abs_f32(dec_ch.channel_set_volume.vol - 0.85) < 1.0e-5
+    assert dec_ch.channel_set_volume.muted == 1
+
+    let raw_mx = "{\"MixUpsert\":{\"mix_id\":1,\"vol\":0.9,\"muted\":0,\"out_ids\":\"{dev-1}\"}}"
+    let dec_mx = std.json.decode<LegacyMixUpsertReq>(raw_mx)?
+    assert dec_mx.mix_upsert.mix_id == 1
+    assert dec_mx.mix_upsert.out_ids == "{dev-1}"
+
+    let raw_mon = "{\"SetMonitorRouting\":{\"mix_id\":1,\"dev_id\":\"{dev-1}\",\"vol\":1.0,\"muted\":0}}"
+    let dec_mon = std.json.decode<LegacyMonitorReq>(raw_mon)?
+    assert dec_mon.set_monitor_routing.mix_id == 1
+    assert dec_mon.set_monitor_routing.dev_id == "{dev-1}"
+
+    let tel_json = std.json.encode<LegacyTelemetryReply>(LegacyTelemetryReply {
+        telemetry: EngineTelemetry { cpu_load_percent: 1.5, xrun_count: 0, is_running: true },
+    })
+    assert std.text.contains(tel_json, "\"Telemetry\"")
+    assert std.text.contains(tel_json, "\"xrun_count\"")
+}

@@ -1,0 +1,597 @@
+/// Giga MixerConfig schema with 100% PascalCase JSON compatibility with `%APPDATA%\BettterSoundSystem\config.json`.
+namespace giga_model
+
+pub const MAX_EQ_BANDS: u64 = 8
+pub const MAX_CHANNELS: u64 = 32
+pub const MAX_MIXES: u64 = 16
+
+@derive(std.Json, Copy)
+pub struct EqBandModel {
+    @std.Json(rename_all: "PascalCase") pub enabled: bool = true
+    pub filter_type: i32 = 1
+    pub frequency_hz: f32 = 1000.0
+    pub gain_db: f32 = 0.0
+    pub q: f32 = 1.0
+}
+
+pub fn default_eq_bands() -> Vec<EqBandModel> {
+    [
+        EqBandModel { enabled: false, filter_type: 5, frequency_hz: 75.0, gain_db: 0.0, q: 0.71 },
+        EqBandModel { enabled: true, filter_type: 0, frequency_hz: 110.0, gain_db: 0.0, q: 0.71 },
+        EqBandModel { enabled: true, filter_type: 1, frequency_hz: 280.0, gain_db: 0.0, q: 1.4 },
+        EqBandModel { enabled: true, filter_type: 1, frequency_hz: 750.0, gain_db: 0.0, q: 1.2 },
+        EqBandModel { enabled: true, filter_type: 1, frequency_hz: 1800.0, gain_db: 0.0, q: 1.1 },
+        EqBandModel { enabled: true, filter_type: 1, frequency_hz: 4000.0, gain_db: 0.0, q: 1.2 },
+        EqBandModel { enabled: true, filter_type: 2, frequency_hz: 10000.0, gain_db: 0.0, q: 0.71 },
+        EqBandModel { enabled: false, filter_type: 4, frequency_hz: 18000.0, gain_db: 0.0, q: 0.71 },
+    ]
+}
+
+@derive(std.Json)
+pub struct DspConfigModel {
+    @std.Json(rename_all: "PascalCase") pub master_bypass: bool = false
+    pub gain_enabled: bool = false
+    pub gain_db: f32 = 0.0
+    pub pan: f32 = 0.0
+    pub mono_downmix: bool = false
+
+    pub noise_supp_enabled: bool = false
+    pub high_pass_hz: f32 = 80.0
+    pub noise_strength: f32 = 0.85
+
+    pub gate_enabled: bool = false
+    pub gate_threshold_db: f32 = -42.0
+    pub gate_attack_ms: f32 = 4.0
+    pub gate_hold_ms: f32 = 120.0
+    pub gate_release_ms: f32 = 180.0
+    pub gate_range_db: f32 = -40.0
+
+    pub eq_enabled: bool = false
+    pub eq_bands: Vec<EqBandModel> = []
+
+    pub comp_enabled: bool = false
+    pub comp_threshold_db: f32 = -18.0
+    pub comp_ratio: f32 = 3.0
+    pub comp_attack_ms: f32 = 8.0
+    pub comp_release_ms: f32 = 120.0
+    pub comp_makeup_db: f32 = 2.0
+    pub comp_knee_db: f32 = 4.0
+    pub comp_sc_hpf_hz: f32 = 90.0
+    pub comp_mix: f32 = 1.0
+    pub comp_auto_makeup: bool = false
+    pub comp_lookahead_ms: f32 = 2.0
+
+    pub de_esser_enabled: bool = false
+    pub de_esser_freq_hz: f32 = 6500.0
+    pub de_esser_thresh_db: f32 = -24.0
+    pub de_esser_amount: f32 = 0.60
+    pub de_esser_range_db: f32 = 12.0
+    pub de_esser_bandwidth_q: f32 = 2.0
+    pub de_esser_split_band: bool = true
+    pub de_esser_listen: bool = false
+
+    pub limiter_enabled: bool = false
+    pub limiter_ceiling_db: f32 = -0.5
+    pub limiter_release_ms: f32 = 60.0
+}
+
+pub fn default_dsp() -> DspConfigModel {
+    DspConfigModel { eq_bands: default_eq_bands() }
+}
+
+pub fn dsp_has_any_active_fx(d: DspConfigModel) -> bool {
+    !d.master_bypass && (
+        d.gain_enabled
+        || d.noise_supp_enabled
+        || d.gate_enabled
+        || d.eq_enabled
+        || d.comp_enabled
+        || d.de_esser_enabled
+        || d.limiter_enabled
+    )
+}
+
+pub fn ensure_eight_bands(mut d: DspConfigModel) {
+    if d.eq_bands.len() >= MAX_EQ_BANDS {
+        while d.eq_bands.len() > MAX_EQ_BANDS {
+            let _ = d.eq_bands.pop() catch { NotFound {} => break }
+        }
+        return
+    }
+    let defaults = default_eq_bands()
+    while d.eq_bands.len() < MAX_EQ_BANDS {
+        let idx = d.eq_bands.len() % defaults.len()
+        d.eq_bands.push(defaults[idx])
+    }
+}
+
+@derive(std.Json)
+pub struct VstSlotModel {
+    @std.Json(rename_all: "PascalCase") pub slot_index: i32 = 0
+    pub name: str = ""
+    pub vendor: str = ""
+    pub path: str = ""
+    pub class_id_hex: str = ""
+    pub bypassed: bool = false
+    pub state_b64: str = ""
+}
+
+@derive(std.Json)
+pub struct ChannelModel {
+    @std.Json(rename_all: "PascalCase") pub id: i32 = 0
+    pub name: str = ""
+    pub icon_kind: str = ""
+    pub accent_hex: str = ""
+    pub custom_image_path: str = ""
+    pub source_type: i32 = 0
+    pub device_id: str = ""
+    pub process_names: Vec<str> = []
+    pub master_volume: f32 = 0.85
+    pub muted: bool = false
+    pub mute_hotkey: str = ""
+    pub dsp: DspConfigModel = DspConfigModel {}
+    pub vst_slots: Vec<VstSlotModel> = []
+}
+
+pub fn channel_has_any_fx(ch: ChannelModel) -> bool {
+    if dsp_has_any_active_fx(ch.dsp) {
+        return true
+    }
+    for i in 0u64..ch.vst_slots.len() {
+        if !ch.vst_slots[i].bypassed {
+            return true
+        }
+    }
+    false
+}
+
+pub fn channel_source_label(source_type: i32) -> str {
+    match source_type {
+        0 => "Apps"
+        1 => "Microphone"
+        2 => "Virtual Loopback"
+        3 => "Soundboard"
+        4 => "System (Other)"
+        _ => "Unknown"
+    }
+}
+
+@derive(std.Json)
+pub struct MixModel {
+    @std.Json(rename_all: "PascalCase") pub id: i32 = 0
+    pub name: str = ""
+    pub icon_kind: str = ""
+    pub master_volume: f32 = 1.0
+    pub muted: bool = false
+    pub output_device_ids: Vec<str> = []
+    pub mute_hotkey: str = ""
+    pub use_usb_virtual_mic: bool = false
+}
+
+@derive(std.Json, Copy)
+pub struct MatrixCellModel {
+    @std.Json(rename_all: "PascalCase") pub channel_id: i32 = 0
+    pub mix_id: i32 = 0
+    pub routed: bool = true
+    pub volume: f32 = 0.80
+    pub muted: bool = false
+}
+
+@derive(std.Json)
+pub struct SoundPadModel {
+    @std.Json(rename_all: "PascalCase") pub id: i32 = 0
+    pub bank: str = "Main"
+    pub name: str = ""
+    pub emoji: str = ""
+    pub color_hex: str = "#1E6B5C"
+    pub image_path: str = ""
+    pub file_path: str = ""
+    pub volume: f32 = 0.80
+    pub play_mode: i32 = 0
+    pub trim_start_sec: f32 = 0.0
+    pub trim_end_sec: f32 = 0.0
+    pub fade_in_sec: f32 = 0.0
+    pub fade_out_sec: f32 = 0.0
+    pub hotkey: str = ""
+}
+
+pub fn play_mode_label(mode: i32) -> str {
+    match mode {
+        0 => "Overlap"
+        1 => "Restart"
+        2 => "Toggle"
+        3 => "Loop"
+        _ => "Overlap"
+    }
+}
+
+@derive(std.Json)
+pub struct AppSettingsModel {
+    @std.Json(rename_all: "PascalCase") pub sample_rate: i32 = 48000
+    pub buffer_frames: i32 = 96
+    pub silent_sink_device_id: str = ""
+    pub restore_app_routing_on_exit: bool = true
+    pub minimize_to_tray_on_close: bool = true
+    pub start_minimized: bool = false
+    pub launch_on_startup: bool = false
+    pub compact_mode: bool = false
+    pub sidebar_collapsed: bool = false
+    pub shrink_mixes_view: bool = false
+    pub vertical_layout: bool = false
+    pub allow_volume_boost: bool = false
+    pub auto_rename_virtual_mics: bool = true
+    pub auto_mute_hardware_sidetone: bool = true
+    pub smart_switch_enabled: bool = false
+    pub smart_switch_priority_ids: Vec<str> = []
+    pub hidden_output_device_ids: Vec<str> = []
+    pub compact_window_horizontal: bool = true
+    pub compact_window_left: f64 = -1.0
+    pub compact_window_top: f64 = -1.0
+    pub soundboard_categories: Vec<str> = []
+    pub extra_vst3_dirs: str = ""
+    pub stop_all_sounds_hotkey: str = ""
+    pub toggle_monitor_mix_hotkey: str = ""
+}
+
+@derive(std.Json)
+pub struct MixerConfig {
+    @std.Json(rename_all: "PascalCase") pub version: i32 = 1
+    pub active_profile_name: str = "Default"
+    pub monitor_mix_id: i32 = 1
+    pub monitor_device_id: str = ""
+    pub monitor_volume: f32 = 1.0
+    pub monitor_muted: bool = false
+    pub next_channel_id: i32 = 10
+    pub next_mix_id: i32 = 10
+    pub next_pad_id: i32 = 10
+    pub channels: Vec<ChannelModel> = []
+    pub mixes: Vec<MixModel> = []
+    pub cells: Vec<MatrixCellModel> = []
+    pub sound_pads: Vec<SoundPadModel> = []
+    pub settings: AppSettingsModel = AppSettingsModel {}
+}
+
+priv fn safe_f32(v: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
+    if giga_core.is_finite_f32(v) {
+        giga_core.clamp_f32(v, lo, hi)
+    } else {
+        fallback
+    }
+}
+
+/// Sanitizes all numeric fields against NaN/Inf, pads legacy EQ configs to 8 bands,
+/// guarantees valid `monitor_mix_id`, and reconciles `next_*_id` above all existing IDs.
+pub fn sanitize_config(mut cfg: MixerConfig) {
+    let sr = cfg.settings.sample_rate
+    if sr != 44100 && sr != 48000 && sr != 96000 {
+        cfg.settings.sample_rate = 48000
+    }
+    if cfg.settings.buffer_frames < 64 {
+        cfg.settings.buffer_frames = 64
+    } else if cfg.settings.buffer_frames > 2048 {
+        cfg.settings.buffer_frames = 2048
+    }
+
+    cfg.monitor_volume = safe_f32(cfg.monitor_volume, 1.0, 0.0, 1.5)
+
+    if cfg.mixes.is_empty() {
+        let outs = Vec.new<str>()
+        if !cfg.monitor_device_id.is_empty() {
+            outs.push(cfg.monitor_device_id.clone())
+        }
+        cfg.mixes.push(MixModel {
+            id: 1,
+            name: "Personal Mix",
+            icon_kind: "Headphones",
+            master_volume: 1.0,
+            muted: false,
+            output_device_ids: outs,
+            mute_hotkey: "",
+            use_usb_virtual_mic: false,
+        })
+    }
+
+    let has_mon_mix = false
+    let max_mx: i32 = 0
+    for i in 0u64..cfg.mixes.len() {
+        let m = cfg.mixes[i].clone()
+        if m.name.trim().is_empty() {
+            m.name = "Mix"
+        }
+        m.master_volume = safe_f32(m.master_volume, 1.0, 0.0, 1.5)
+        if m.id == cfg.monitor_mix_id {
+            has_mon_mix = true
+        }
+        if m.id > max_mx {
+            max_mx = m.id
+        }
+        cfg.mixes[i] = m
+    }
+    if !has_mon_mix && !cfg.mixes.is_empty() {
+        cfg.monitor_mix_id = cfg.mixes[0].id
+    }
+
+    let max_ch: i32 = 0
+    for i in 0u64..cfg.channels.len() {
+        let ch = cfg.channels[i].clone()
+        if ch.name.trim().is_empty() {
+            ch.name = "Channel"
+        }
+        ch.master_volume = safe_f32(ch.master_volume, 0.85, 0.0, 1.5)
+        let dsp = ch.dsp.clone()
+        ensure_eight_bands(mut dsp)
+        dsp.gain_db = safe_f32(dsp.gain_db, 0.0, -24.0, 24.0)
+        dsp.pan = safe_f32(dsp.pan, 0.0, -1.0, 1.0)
+        dsp.high_pass_hz = safe_f32(dsp.high_pass_hz, 80.0, 20.0, 250.0)
+        dsp.noise_strength = safe_f32(dsp.noise_strength, 0.85, 0.0, 1.0)
+        dsp.gate_threshold_db = safe_f32(dsp.gate_threshold_db, -42.0, -80.0, 0.0)
+        dsp.gate_attack_ms = safe_f32(dsp.gate_attack_ms, 4.0, 0.5, 100.0)
+        dsp.gate_hold_ms = safe_f32(dsp.gate_hold_ms, 120.0, 0.0, 1000.0)
+        dsp.gate_release_ms = safe_f32(dsp.gate_release_ms, 180.0, 10.0, 1000.0)
+        dsp.gate_range_db = safe_f32(dsp.gate_range_db, -40.0, -80.0, 0.0)
+        for bi in 0u64..dsp.eq_bands.len() {
+            let b = dsp.eq_bands[bi]
+            b.frequency_hz = safe_f32(b.frequency_hz, 1000.0, 20.0, 20000.0)
+            b.gain_db = safe_f32(b.gain_db, 0.0, -15.0, 15.0)
+            b.q = safe_f32(b.q, 1.0, 0.2, 24.0)
+            dsp.eq_bands[bi] = b
+        }
+        dsp.comp_threshold_db = safe_f32(dsp.comp_threshold_db, -18.0, -60.0, 0.0)
+        dsp.comp_ratio = safe_f32(dsp.comp_ratio, 3.0, 1.0, 20.0)
+        dsp.comp_attack_ms = safe_f32(dsp.comp_attack_ms, 8.0, 0.5, 100.0)
+        dsp.comp_release_ms = safe_f32(dsp.comp_release_ms, 120.0, 10.0, 1000.0)
+        dsp.comp_makeup_db = safe_f32(dsp.comp_makeup_db, 0.0, -12.0, 24.0)
+        dsp.comp_knee_db = safe_f32(dsp.comp_knee_db, 4.0, 0.0, 12.0)
+        dsp.comp_sc_hpf_hz = safe_f32(dsp.comp_sc_hpf_hz, 90.0, 0.0, 300.0)
+        dsp.comp_mix = safe_f32(dsp.comp_mix, 1.0, 0.0, 1.0)
+        dsp.comp_lookahead_ms = safe_f32(dsp.comp_lookahead_ms, 2.0, 0.0, 5.0)
+        dsp.de_esser_freq_hz = safe_f32(dsp.de_esser_freq_hz, 6500.0, 3200.0, 11500.0)
+        dsp.de_esser_thresh_db = safe_f32(dsp.de_esser_thresh_db, -24.0, -55.0, 0.0)
+        dsp.de_esser_range_db = safe_f32(dsp.de_esser_range_db, 12.0, 1.0, 20.0)
+        dsp.de_esser_bandwidth_q = safe_f32(dsp.de_esser_bandwidth_q, 2.0, 0.5, 6.0)
+        dsp.limiter_ceiling_db = safe_f32(dsp.limiter_ceiling_db, -0.5, -12.0, -0.05)
+        dsp.limiter_release_ms = safe_f32(dsp.limiter_release_ms, 60.0, 15.0, 500.0)
+        ch.dsp = dsp
+        if ch.id > max_ch {
+            max_ch = ch.id
+        }
+        cfg.channels[i] = ch
+    }
+
+    for i in 0u64..cfg.cells.len() {
+        let cell = cfg.cells[i]
+        cell.volume = safe_f32(cell.volume, 0.80, 0.0, 1.5)
+        cfg.cells[i] = cell
+    }
+
+    let max_pd: i32 = 0
+    for i in 0u64..cfg.sound_pads.len() {
+        let pad = cfg.sound_pads[i].clone()
+        pad.volume = safe_f32(pad.volume, 0.90, 0.0, 2.0)
+        pad.trim_start_sec = safe_f32(pad.trim_start_sec, 0.0, 0.0, 3600.0)
+        pad.trim_end_sec = safe_f32(pad.trim_end_sec, 0.0, 0.0, 3600.0)
+        if pad.trim_end_sec > 0.0 && pad.trim_start_sec > pad.trim_end_sec {
+            let clamped_s = pad.trim_end_sec - 0.05
+            pad.trim_start_sec = if clamped_s < 0.0 { 0.0 } else { clamped_s }
+        }
+        pad.fade_in_sec = safe_f32(pad.fade_in_sec, 0.0, 0.0, 30.0)
+        pad.fade_out_sec = safe_f32(pad.fade_out_sec, 0.0, 0.0, 30.0)
+        if pad.id > max_pd {
+            max_pd = pad.id
+        }
+        cfg.sound_pads[i] = pad
+    }
+
+    if cfg.next_channel_id <= max_ch { cfg.next_channel_id = max_ch + 1 }
+    if cfg.next_channel_id < 1 { cfg.next_channel_id = 1 }
+    if cfg.next_mix_id <= max_mx { cfg.next_mix_id = max_mx + 1 }
+    if cfg.next_mix_id < 1 { cfg.next_mix_id = 1 }
+    if cfg.next_pad_id <= max_pd { cfg.next_pad_id = max_pd + 1 }
+    if cfg.next_pad_id < 1 { cfg.next_pad_id = 1 }
+}
+
+pub fn find_cell(cfg: MixerConfig, ch_id: i32, mix_id: i32) -> Option<MatrixCellModel> {
+    for i in 0u64..cfg.cells.len() {
+        let c = cfg.cells[i]
+        if c.channel_id == ch_id && c.mix_id == mix_id {
+            return .Some(c)
+        }
+    }
+    .None
+}
+
+pub fn upsert_cell(mut cfg: MixerConfig, cell: MatrixCellModel) {
+    for i in 0u64..cfg.cells.len() {
+        if cfg.cells[i].channel_id == cell.channel_id && cfg.cells[i].mix_id == cell.mix_id {
+            cfg.cells[i] = cell
+            return
+        }
+    }
+    cfg.cells.push(cell)
+}
+
+pub fn create_default_config(default_render: str, default_mic: str) -> MixerConfig {
+    let mic_dsp = default_dsp()
+    mic_dsp.high_pass_hz = 80.0
+    mic_dsp.noise_strength = 0.35
+    mic_dsp.gate_threshold_db = -50.0
+    mic_dsp.limiter_enabled = true
+    mic_dsp.limiter_ceiling_db = -1.0
+
+    let channels: Vec<ChannelModel> = [
+        ChannelModel { id: 1, name: "System", icon_kind: "System", accent_hex: "#295C78", source_type: 4, master_volume: 0.85, dsp: default_dsp() },
+        ChannelModel { id: 2, name: "Game", icon_kind: "Game", accent_hex: "#6E3538", source_type: 0, process_names: ["VALORANT-Win64-Shipping.exe", "cs2.exe", "Minecraft.exe"], master_volume: 0.85, dsp: default_dsp() },
+        ChannelModel { id: 3, name: "Browser", icon_kind: "Browser", accent_hex: "#5A3F7A", source_type: 0, process_names: ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"], master_volume: 0.85, dsp: default_dsp() },
+        ChannelModel { id: 4, name: "Discord", icon_kind: "Discord", accent_hex: "#5865F2", source_type: 0, process_names: ["Discord.exe", "DiscordPTB.exe"], master_volume: 0.85, dsp: default_dsp() },
+        ChannelModel { id: 5, name: "Music", icon_kind: "Music", accent_hex: "#9F2D3B", source_type: 0, process_names: ["Spotify.exe", "vlc.exe"], master_volume: 0.80, dsp: default_dsp() },
+        ChannelModel { id: 6, name: "Soundboard", icon_kind: "Soundboard", accent_hex: "#C26119", source_type: 3, master_volume: 0.85, dsp: default_dsp() },
+        ChannelModel { id: 7, name: "Microphone", icon_kind: "Mic", accent_hex: "#3B67D6", source_type: 1, device_id: default_mic.clone(), master_volume: 0.90, dsp: mic_dsp },
+    ]
+
+    let personal_outs = Vec.new<str>()
+    if !default_render.is_empty() {
+        personal_outs.push(default_render.clone())
+    }
+
+    let mixes: Vec<MixModel> = [
+        MixModel { id: 1, name: "Personal Mix", icon_kind: "Headphones", master_volume: 1.0, output_device_ids: personal_outs, use_usb_virtual_mic: false },
+        MixModel { id: 2, name: "Discord Mix", icon_kind: "Broadcast", master_volume: 1.0, use_usb_virtual_mic: true },
+        MixModel { id: 3, name: "Stream Mix", icon_kind: "Stream", master_volume: 1.0, use_usb_virtual_mic: true },
+        MixModel { id: 4, name: "Stream Mic", icon_kind: "Mic", master_volume: 1.0, use_usb_virtual_mic: true },
+    ]
+
+    let cells = Vec.new<MatrixCellModel>()
+    for ci in 0u64..channels.len() {
+        let ch = channels[ci].id
+        for mi in 0u64..mixes.len() {
+            let mx = mixes[mi].id
+            let routed = mx == 1 || (mx == 2 && (ch == 6 || ch == 7)) || (mx == 3 && ch != 4) || (mx == 4 && ch == 7)
+            let muted = mx == 1 && ch == 7
+            cells.push(MatrixCellModel { channel_id: ch, mix_id: mx, routed, volume: 0.80, muted })
+        }
+    }
+
+    let pads: Vec<SoundPadModel> = [
+        SoundPadModel { id: 1, bank: "Main", name: "Drop Audio Here", emoji: "Music", color_hex: "#1E6B5C", volume: 0.9, play_mode: 1 },
+        SoundPadModel { id: 2, bank: "Main", name: "Airhorn / Alert", emoji: "Alert", color_hex: "#9A3412", volume: 0.9, play_mode: 1 },
+    ]
+
+    MixerConfig {
+        version: 1,
+        active_profile_name: "Default",
+        monitor_mix_id: 1,
+        monitor_device_id: default_render.clone(),
+        monitor_volume: 1.0,
+        monitor_muted: false,
+        next_channel_id: 10,
+        next_mix_id: 10,
+        next_pad_id: 10,
+        channels,
+        mixes,
+        cells,
+        sound_pads: pads,
+        settings: AppSettingsModel {},
+    }
+}
+
+/// Resolves the canonical Giga config file path: `%APPDATA%\BettterSoundSystem\config.json`.
+pub fn default_config_path() -> str needs { std.sys.Env } {
+    let appdata = std.sys.Env.var("APPDATA") ?? "."
+    std.path.join(std.path.join(appdata, "BettterSoundSystem"), "config.json")
+}
+
+/// Loads and sanitizes `MixerConfig` from JSON on disk.
+pub fn load_config_from_path(path: str) -> MixerConfig needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let txt = std.sys.Fs.read_text(path)?
+    let cfg = std.json.decode<MixerConfig>(txt)?
+    sanitize_config(mut cfg)
+    cfg
+}
+
+/// Saves `MixerConfig` pretty-formatted JSON to disk.
+pub fn save_config_to_path(cfg: MixerConfig, path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let raw = std.json.encode<MixerConfig>(cfg)
+    let pretty = std.json.format_pretty(raw)?
+    let parent_opt = try std.path.parent(path)
+    if parent_opt is .Ok(dir) {
+        if !dir.is_empty() && !(std.sys.Fs.exists(dir)?) {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+    }
+    std.sys.write_text(path, pretty)?
+}
+
+/// Smart Switch failover: returns the highest-priority connected render device ID.
+pub fn resolve_smart_switch(cfg: MixerConfig, available_render_ids: [str]) -> Option<str> {
+    if !cfg.settings.smart_switch_enabled {
+        return .None
+    }
+    for pi in 0u64..cfg.settings.smart_switch_priority_ids.len() {
+        let want = cfg.settings.smart_switch_priority_ids[pi]
+        for ai in 0u64..available_render_ids.len() {
+            if std.text.eq_ignore_ascii_case(want, available_render_ids[ai]) {
+                return .Some(available_render_ids[ai].clone())
+            }
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+pub enum HotkeyTarget {
+    ChannelMute { id: i32 }
+    MixMute { id: i32 }
+    SoundPad { id: i32 }
+    StopAllSounds
+    CycleMonitorMix
+}
+
+pub struct HotkeyBinding {
+    pub hotkey_id: i32
+    pub combo: str
+    pub target: HotkeyTarget
+}
+
+/// Collects all non-empty global hotkey bindings from channels, mixes, sound pads, and app settings.
+pub fn collect_hotkey_bindings(cfg: MixerConfig) -> Vec<HotkeyBinding> {
+    let out = Vec.new<HotkeyBinding>()
+    let next_id: i32 = 100
+
+    for i in 0u64..cfg.channels.len() {
+        let combo = cfg.channels[i].mute_hotkey.trim()
+        if !combo.is_empty() {
+            out.push(HotkeyBinding { hotkey_id: next_id, combo, target: HotkeyTarget.ChannelMute { id: cfg.channels[i].id } })
+            next_id += 1
+        }
+    }
+    for i in 0u64..cfg.mixes.len() {
+        let combo = cfg.mixes[i].mute_hotkey.trim()
+        if !combo.is_empty() {
+            out.push(HotkeyBinding { hotkey_id: next_id, combo, target: HotkeyTarget.MixMute { id: cfg.mixes[i].id } })
+            next_id += 1
+        }
+    }
+    for i in 0u64..cfg.sound_pads.len() {
+        let combo = cfg.sound_pads[i].hotkey.trim()
+        if !combo.is_empty() {
+            out.push(HotkeyBinding { hotkey_id: next_id, combo, target: HotkeyTarget.SoundPad { id: cfg.sound_pads[i].id } })
+            next_id += 1
+        }
+    }
+    let stop_combo = cfg.settings.stop_all_sounds_hotkey.trim()
+    if !stop_combo.is_empty() {
+        out.push(HotkeyBinding { hotkey_id: next_id, combo: stop_combo, target: HotkeyTarget.StopAllSounds })
+        next_id += 1
+    }
+    let mon_combo = cfg.settings.toggle_monitor_mix_hotkey.trim()
+    if !mon_combo.is_empty() {
+        out.push(HotkeyBinding { hotkey_id: next_id, combo: mon_combo, target: HotkeyTarget.CycleMonitorMix })
+        next_id += 1
+    }
+    out
+}
+
+/// Finds a channel index by numeric ID string or case-insensitive name substring.
+pub fn find_channel_index(cfg: MixerConfig, query: str) -> Option<u64> {
+    let parsed: Option<i64> = try std.num.parse_i64(query.trim())
+    if parsed is .Some(id64) {
+        let target_id = id64.to_i32()
+        for i in 0u64..cfg.channels.len() {
+            if cfg.channels[i].id == target_id {
+                return .Some(i)
+            }
+        }
+    }
+    let q_low = std.text.ascii_lower_str(query.trim())
+    for i in 0u64..cfg.channels.len() {
+        if std.text.ascii_lower_str(cfg.channels[i].name) == q_low {
+            return .Some(i)
+        }
+    }
+    for i in 0u64..cfg.channels.len() {
+        if std.text.ascii_lower_str(cfg.channels[i].name).contains(q_low) {
+            return .Some(i)
+        }
+    }
+    .None
+}

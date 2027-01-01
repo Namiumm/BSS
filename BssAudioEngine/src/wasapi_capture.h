@@ -57,6 +57,7 @@ private:
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> running_{false};
     std::atomic<bool> failed_{false};
+    std::atomic<uint32_t> capturePeriodMs_{10};
     std::thread worker_;
 };
 

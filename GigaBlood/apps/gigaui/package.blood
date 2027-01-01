@@ -1,0 +1,20 @@
+/// GigaUI.exe — Native Direct3D 12 + DirectWrite GPU desktop mixer written in Blood v0.0.28.
+Package {
+    name: "gigaui"
+    version: "3.5.0"
+    entry: "gigaui.main"
+    caps: [.Clock, .Env, .Fs]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "giga_core", source: .Path { path: "../../pkg/core" } },
+        Dep { name: "giga_model", source: .Path { path: "../../pkg/model" }, caps: [.Env, .Fs] },
+        Dep { name: "giga_bridge", source: .Path { path: "../../pkg/bridge" }, caps: [.Env, .Fs], allow_ffi: true },
+    ]
+    windows: Windows {
+        product: "GigaUI (Blood)"
+        description: "Native Blood v0.0.28 GPU-accelerated audio mixer interface"
+        company: "Bettter Sound System"
+        copyright: "MIT"
+    }
+}

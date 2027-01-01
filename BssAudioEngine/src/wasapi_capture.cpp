@@ -146,12 +146,13 @@ size_t WasapiCaptureStream::readFrames(float* outStereo, size_t frames) {
         return 0;
     }
 
-    // 25ms jitter pre-buffer cushion (~1200 frames @ 48kHz) on stream start or underrun recovery:
-    // After reading the first 10ms block (480 frames), 15ms (720 frames) remain (> lowDriftThresh = 12ms)
-    // so Process Loopback / mic capture NEVER slams zero gaps or false-triggers ASRC on Block 2!
-    const size_t targetFill = std::max<size_t>(frames * 2 + 240, static_cast<size_t>(engineSampleRate_ * 25 / 1000));
-    const size_t lowDriftThresh = static_cast<size_t>(engineSampleRate_ * 12 / 1000);
-    const size_t highDriftThresh = static_cast<size_t>(engineSampleRate_ * 45 / 1000);
+    // Period-aware low-latency jitter cushion on stream start or underrun recovery:
+    // Cuts 10-18ms off capture lag while keeping clean ASRC hysteresis & zero-gap readFrames!
+    const size_t sr = static_cast<size_t>(std::max(engineSampleRate_, 8000));
+    const bool fastPeriod = (capturePeriodMs_.load(std::memory_order_relaxed) <= 4u);
+    const size_t targetFill = std::max<size_t>(frames * 2 + 48, sr * (fastPeriod ? 6u : 10u) / 1000);
+    const size_t lowDriftThresh = sr * (fastPeriod ? 3u : 5u) / 1000;
+    const size_t highDriftThresh = sr * (fastPeriod ? 14u : 22u) / 1000;
     if (!primed_) {
         if (avail < targetFill) {
             return 0;
@@ -163,8 +164,8 @@ size_t WasapiCaptureStream::readFrames(float* outStereo, size_t frames) {
         driftResampler_.reset(static_cast<double>(engineSampleRate_), static_cast<double>(engineSampleRate_));
     }
 
-    // Guard against extreme latency drift (>120ms, e.g. game freeze) with a smooth 64-sample overlap crossfade!
-    const size_t maxKeep = static_cast<size_t>(engineSampleRate_ * 120 / 1000);
+    // Guard against extreme latency drift (>45ms, e.g. game freeze) with a smooth 64-sample overlap crossfade!
+    const size_t maxKeep = sr * (fastPeriod ? 35u : 45u) / 1000;
     float fadeTail[64 * 2]{};
     size_t crossfadeLen = 0;
     if (avail > maxKeep + frames) {
@@ -369,7 +370,9 @@ void WasapiCaptureStream::threadMain() {
 
     DWORD taskIdx = 0;
     HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIdx);
+    if (mmcss) AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_CRITICAL);
 
+    ComPtr<IAudioClient3> audioClient3;
     ComPtr<IAudioClient> audioClient;
     WAVEFORMATEX* mixFmt = nullptr;
     WAVEFORMATEX customFmt{};
@@ -434,7 +437,13 @@ void WasapiCaptureStream::threadMain() {
             }
         }
         if (SUCCEEDED(hr) && device) {
-            hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(audioClient.GetAddressOf()));
+            HRESULT hr3 = device->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(audioClient3.GetAddressOf()));
+            if (SUCCEEDED(hr3) && audioClient3) {
+                audioClient = audioClient3;
+                hr = S_OK;
+            } else {
+                hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(audioClient.GetAddressOf()));
+            }
         }
         if (SUCCEEDED(hr) && audioClient) {
             hr = audioClient->GetMixFormat(&mixFmt);
@@ -449,15 +458,47 @@ void WasapiCaptureStream::threadMain() {
     ComPtr<IAudioCaptureClient> captureClient;
 
     if (SUCCEEDED(hr) && audioClient && mixFmt && sampleEvent) {
-        // Respect device's native default period with resilient 40ms capture cushion (absorbs heavy GPU/CPU game spikes!)
-        // For VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, Windows requires hnsBufferDuration = 0.
-        REFERENCE_TIME defPeriod = 0, minPeriod = 0;
-        REFERENCE_TIME bufDur = (kind_ == CaptureKind::ProcessLoopback) ? 0 : 400000;
-        if (kind_ != CaptureKind::ProcessLoopback && SUCCEEDED(audioClient->GetDevicePeriod(&defPeriod, &minPeriod)) && defPeriod > 0) {
-            bufDur = std::max<REFERENCE_TIME>(400000, defPeriod * 3);
+        bool usedAc3 = false;
+        uint32_t capPerMs = 10u;
+
+        // Try IAudioClient3 RAW low-latency capture for PhysicalCapture (bypasses OEM mic APO lag!)
+        if (kind_ == CaptureKind::PhysicalCapture && audioClient3) {
+            AudioClientProperties acProps{};
+            acProps.cbSize = sizeof(AudioClientProperties);
+            acProps.bIsOffload = FALSE;
+            acProps.eCategory = AudioCategory_Communications;
+            acProps.Options = AUDCLNT_STREAMOPTIONS_RAW;
+            if (FAILED(audioClient3->SetClientProperties(&acProps))) {
+                acProps.Options = AUDCLNT_STREAMOPTIONS_NONE;
+                audioClient3->SetClientProperties(&acProps);
+            }
+            UINT32 defP = 0, fundP = 0, minP = 0, maxP = 0;
+            if (SUCCEEDED(audioClient3->GetSharedModeEnginePeriod(mixFmt, &defP, &fundP, &minP, &maxP)) && minP > 0) {
+                hr = audioClient3->InitializeSharedAudioStream(streamFlags, minP, mixFmt, nullptr);
+                if (SUCCEEDED(hr)) {
+                    usedAc3 = true;
+                    capPerMs = std::max<uint32_t>(2u, static_cast<uint32_t>(std::ceil(static_cast<double>(minP) * 1000.0 / static_cast<double>(std::max<DWORD>(mixFmt->nSamplesPerSec, 8000u)))));
+                } else {
+                    audioClient3.Reset();
+                    audioClient.Reset();
+                    if (device) {
+                        device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(audioClient.GetAddressOf()));
+                    }
+                }
+            }
         }
 
-        hr = audioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, streamFlags, bufDur, 0, mixFmt, nullptr);
+        if (!usedAc3 && audioClient) {
+            // Compact 20ms capture buffer fallback (ProcessLoopback requires hnsBufferDuration = 0)
+            REFERENCE_TIME defPeriod = 0, minPeriod = 0;
+            REFERENCE_TIME bufDur = (kind_ == CaptureKind::ProcessLoopback) ? 0 : 200000;
+            if (kind_ != CaptureKind::ProcessLoopback && SUCCEEDED(audioClient->GetDevicePeriod(&defPeriod, &minPeriod)) && defPeriod > 0) {
+                bufDur = std::max<REFERENCE_TIME>(200000, defPeriod * 2);
+                capPerMs = std::max<uint32_t>(2u, static_cast<uint32_t>((defPeriod + 5000) / 10000));
+            }
+            hr = audioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, streamFlags, bufDur, 0, mixFmt, nullptr);
+        }
+        capturePeriodMs_.store(capPerMs, std::memory_order_relaxed);
 
         // Fallback 0: Retry ProcessLoopback without EVENTCALLBACK if event-driven init fails on this OS build
         if (FAILED(hr) && kind_ == CaptureKind::ProcessLoopback && !stopRequested_.load(std::memory_order_acquire)) {
@@ -555,9 +596,9 @@ void WasapiCaptureStream::threadMain() {
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
         if (useEvent) {
-            WaitForSingleObject(sampleEvent, 20);
+            WaitForSingleObject(sampleEvent, 4);
         } else {
-            Sleep(5);
+            Sleep(1);
         }
         if (stopRequested_.load(std::memory_order_acquire)) break;
 

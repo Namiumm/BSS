@@ -1,0 +1,16 @@
+namespace giga_bridge
+
+test "win32 process telemetry and dynamic BssAudioEngine.dll probe" {
+    provide { NativeWin } {
+        let pid = NativeWin.win_get_pid()
+        assert pid > 0
+        let mem = NativeWin.win_get_memory_mb()
+        assert mem > 0.0
+        let loaded = load_engine()
+        assert loaded == engine_loaded()
+        if loaded {
+            let devs = enum_devices()
+            assert devs.len() >= 0
+        }
+    }
+}

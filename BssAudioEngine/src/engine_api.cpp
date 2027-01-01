@@ -294,6 +294,11 @@ BSS_API int32_t bss_channel_get_spectrum(int32_t channelId, float* outBinsDb, in
     return eng ? eng->getChannelSpectrum(channelId, outBinsDb, binCount) : 0;
 }
 
+BSS_API int32_t bss_is_audio_idle_for_trim(int32_t minIdleMs) {
+    auto eng = getEngine();
+    return (eng && eng->isAudioIdleForTrim(minIdleMs)) ? 1 : 0;
+}
+
 BSS_API int32_t bss_soundboard_load_pad(int32_t padId, const wchar_t* filePath, float volume, int32_t playMode) {
     auto eng = getEngine();
     return eng && eng->loadSoundPad(padId, safeWStr(filePath), volume, playMode) ? 1 : 0;

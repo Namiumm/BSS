@@ -1,0 +1,1075 @@
+/// Complete Pure-Blood v0.0.28 Audio Engine & Mastering DSP Test Suite (28 tests!).
+/// Replaces 100% of legacy C++ `BssEngineTests` in pure zero-GC Blood, adding
+/// Soundboard, full MixerGraph routing, and compiler-enforced `@budget(max_heap_allocs: 0)` proofs.
+namespace giga_core
+
+priv const TEST_PI: f64 = 3.14159265358979323846
+
+priv fn rms_of(stereo: [f32], skip_frames: u64) -> f32 {
+    let start = skip_frames * 2
+    if start >= stereo.len() { return 0.0 }
+    let sum: f64 = 0.0
+    let cnt: u64 = 0
+    for i in start..stereo.len() {
+        let v = stereo[i].to_f64()
+        sum += v * v
+        cnt += 1
+    }
+    if cnt > 0 { std.f64.sqrt(sum / cnt.to_f64()).to_f32() } else { 0.0 }
+}
+
+priv fn peak_of(stereo: [f32]) -> f32 {
+    let p: f32 = 0.0
+    for i in 0u64..stereo.len() {
+        let a = abs_f32(stereo[i])
+        if a > p { p = a }
+    }
+    p
+}
+
+priv fn make_sine_stereo(frames: u64, freq: f64, sr: f64, amp: f32, invert_r: bool, start_idx: u64) -> Vec<f32> {
+    let buf = Vec.filled<f32>(frames * 2, 0.0)
+    for i in 0u64..frames {
+        let s = amp * std.f64.sin(2.0 * TEST_PI * freq * (start_idx + i).to_f64() / sr).to_f32()
+        buf[i * 2] = s
+        buf[i * 2 + 1] = if invert_r { -s } else { s }
+    }
+    buf
+}
+
+// 1. StereoRingBuffer wrap-around integrity test
+test "01: StereoRingBuffer wrap-around integrity" {
+    let rb = ring_buffer_new(1024)
+    let inp = Vec.filled<f32>(1200, 0.0)
+    let out = Vec.filled<f32>(1200, 0.0)
+    for iter in 0u64..10u64 {
+        for i in 0u64..1200u64 {
+            inp[i] = (iter * 1000 + i).to_f32()
+        }
+        assert ring_write(mut rb, inp, 600) == 600
+        assert ring_read(mut rb, mut out, 600) == 600
+        for i in 0u64..1200u64 {
+            assert abs_f32(inp[i] - out[i]) < 1.0e-6
+        }
+    }
+}
+
+// 2. Hermite Resampler 44.1 kHz -> 48 kHz ratio & fidelity
+test "02: StereoResampler 44.1kHz -> 48kHz ratio and fidelity" {
+    let rs = ResamplerState {}
+    resampler_reset(mut rs, 44100.0, 48000.0)
+    let inp = make_sine_stereo(4410, 1000.0, 44100.0, 0.5, true, 0)
+    let out = Vec.filled<f32>(5000 * 2, 0.0)
+    let got = resampler_process(mut rs, inp, 4410, mut out, 5000)
+    assert got >= 4795 && got <= 4805
+    let pk = peak_of(out[0u64..(got * 2)])
+    assert abs_f32(pk - 0.5) < 0.02
+}
+
+// 3. Noise Gate attenuates quiet floor and opens for loud speech
+test "03: Noise Gate attenuates quiet signal and opens for speech" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let p = dsp_default_params()
+    p.gate_enabled = true
+    p.gate_threshold_db = -20.0
+    p.gate_range_db = -40.0
+    p.gate_hold_ms = 10.0
+    p.gate_release_ms = 20.0
+    dsp_set_params(mut dsp, p)
+
+    let quiet = make_sine_stereo(4800, 440.0, 48000.0, 0.01, false, 0)
+    dsp_process(mut dsp, mut quiet, 4800)
+    assert rms_of(quiet, 2400) < 0.002
+
+    let loud = make_sine_stereo(4800, 440.0, 48000.0, 0.5, false, 0)
+    dsp_process(mut dsp, mut loud, 4800)
+    assert rms_of(loud, 1000) > 0.30
+}
+
+// 4. 5-Band Parametric EQ boosts target band cleanly (+6 dB @ 1 kHz)
+test "04: Parametric EQ +6dB peak accuracy at 1kHz" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let p = dsp_default_params()
+    p.eq_enabled = true
+    p.eq_bands[2] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 1000.0, gain_db: 6.0, q: 1.4 }
+    dsp_set_params(mut dsp, p)
+
+    let tone = make_sine_stereo(4800, 1000.0, 48000.0, 0.25, false, 0)
+    let before = rms_of(tone, 480)
+    dsp_process(mut dsp, mut tone, 4800)
+    let after = rms_of(tone, 480)
+    let gain_db = 20.0 * std.f32.log10(after / before)
+    assert gain_db > 5.2 && gain_db < 6.8
+}
+
+// 5. Compressor + Clipguard Limiter ceiling & GR telemetry
+test "05: Compressor + Clipguard Limiter respects ceiling and reports GR" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let p = dsp_default_params()
+    p.comp_enabled = true
+    p.comp_threshold_db = -18.0
+    p.comp_ratio = 4.0
+    p.comp_makeup_db = 6.0
+    p.limiter_enabled = true
+    p.limiter_ceiling_db = -1.0
+    dsp_set_params(mut dsp, p)
+
+    let hot = make_sine_stereo(4800, 500.0, 48000.0, 1.5, false, 0)
+    dsp_process(mut dsp, mut hot, 4800)
+    let pk = peak_of(hot)
+    let tel = dsp_get_telemetry(dsp)
+    assert pk <= 0.895
+    assert tel.comp_gain_red_db < -2.0
+}
+
+// 6. Adaptive Noise Suppressor + HPF removes 35 Hz rumble
+test "06: HPF + Adaptive Voice Denoiser eliminates 35Hz sub-bass rumble" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let p = dsp_default_params()
+    p.noise_supp_enabled = true
+    p.high_pass_hz = 120.0
+    p.noise_strength = 0.3
+    dsp_set_params(mut dsp, p)
+
+    let rumble = make_sine_stereo(4800, 35.0, 48000.0, 0.5, false, 0)
+    dsp_process(mut dsp, mut rumble, 4800)
+    assert rms_of(rumble, 1000) < 0.05
+}
+
+// 7. Pro 8-Band 64-bit EQ: 24 dB/oct Low Cut + Surgical 60 Hz Notch + 1 kHz transparency
+test "07: Pro 8-Band 64-bit EQ 90Hz HPF24 + 60Hz Notch + 1kHz transparency" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let p = dsp_default_params()
+    p.eq_enabled = true
+    p.eq_bands[0] = EqBandSpec { enabled: true, filter_type: 5, frequency_hz: 90.0, gain_db: 0.0, q: 0.71 }
+    p.eq_bands[7] = EqBandSpec { enabled: true, filter_type: 6, frequency_hz: 60.0, gain_db: 0.0, q: 8.0 }
+    dsp_set_params(mut dsp, p)
+
+    let hum = make_sine_stereo(9600, 60.0, 48000.0, 0.5, false, 0)
+    let hum_before = rms_of(hum, 2400)
+    dsp_process(mut dsp, mut hum, 9600)
+    let hum_after = rms_of(hum, 2400)
+    let drop_db = 20.0 * std.f32.log10(hum_before / std.f32.max(hum_after, 1.0e-7))
+    assert drop_db > 24.0
+
+    let voice = make_sine_stereo(4800, 1000.0, 48000.0, 0.3, false, 0)
+    let v_before = rms_of(voice, 1000)
+    dsp_process(mut dsp, mut voice, 4800)
+    let v_after = rms_of(voice, 1000)
+    let v_delta = abs_f32(20.0 * std.f32.log10(v_after / v_before))
+    assert v_delta < 0.3
+}
+
+// 8. Pro Compressor: Sidechain HPF rejects 45 Hz plosive while compressing 1 kHz vocal cleanly
+test "08: Pro Broadcast Compressor SC HPF rejects 45Hz plosive and compresses 1kHz" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let p = dsp_default_params()
+    p.comp_enabled = true
+    p.comp_threshold_db = -18.0
+    p.comp_ratio = 6.0
+    p.comp_attack_ms = 2.0
+    p.comp_release_ms = 60.0
+    p.comp_makeup_db = 0.0
+    p.comp_sc_hpf_hz = 150.0
+    p.comp_mix = 1.0
+    p.comp_lookahead_ms = 2.0
+    dsp_set_params(mut dsp, p)
+
+    let plosive = make_sine_stereo(4800, 45.0, 48000.0, 0.25, false, 0)
+    dsp_process(mut dsp, mut plosive, 4800)
+    let plosive_gr = dsp_get_telemetry(dsp).comp_gain_red_db
+
+    let shout = make_sine_stereo(4800, 1000.0, 48000.0, 0.50, false, 0)
+    dsp_process(mut dsp, mut shout, 4800)
+    let tel = dsp_get_telemetry(dsp)
+    assert plosive_gr > -2.0
+    assert tel.comp_gain_red_db < -6.0
+    assert tel.comp_input_db > -15.0
+}
+
+// 9. Pro Split-Band Relative De-Esser: preserves 350 Hz vowel, cuts harsh 6.5 kHz sibilance
+test "09: Pro Split-Band De-Esser preserves 350Hz vowel and cuts 6.5kHz sibilance" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let p = dsp_default_params()
+    p.de_esser_enabled = true
+    p.de_esser_freq_hz = 6500.0
+    p.de_esser_thresh_db = -28.0
+    p.de_esser_range_db = 14.0
+    p.de_esser_bandwidth_q = 2.0
+    p.de_esser_split_band = true
+    p.de_esser_listen = false
+    dsp_set_params(mut dsp, p)
+
+    let vowel = make_sine_stereo(4800, 350.0, 48000.0, 0.45, false, 0)
+    let v_before = rms_of(vowel, 1000)
+    dsp_process(mut dsp, mut vowel, 4800)
+    let v_after = rms_of(vowel, 1000)
+    let v_drop = abs_f32(20.0 * std.f32.log10(v_before / v_after))
+    assert v_drop < 0.25
+
+    let sib = make_sine_stereo(4800, 6500.0, 48000.0, 0.30, false, 0)
+    let s_before = rms_of(sib, 1200)
+    dsp_process(mut dsp, mut sib, 4800)
+    let s_after = rms_of(sib, 1200)
+    let s_drop = 20.0 * std.f32.log10(s_before / s_after)
+    let tel_de = dsp_get_telemetry(dsp).de_esser_gain_red_db
+    assert s_drop > 6.0
+    assert tel_de < -5.0
+}
+
+// 10. Demand-Driven 1024-pt Real-Time Spectrum Analyzer (RTA)
+test "10: Demand-driven 64-band 1024-pt Live RTA detects 1kHz peak" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let bins = Vec.filled<f32>(DSP_SPECTRUM_BINS, -96.0)
+    let _ = dsp_copy_spectrum_db(mut dsp, mut bins)
+
+    for blk in 0u64..6u64 {
+        let tone = make_sine_stereo(480, 1000.0, 48000.0, 0.5, false, blk * 480)
+        dsp_process(mut dsp, mut tone, 480)
+    }
+    let _ = dsp_copy_spectrum_db(mut dsp, mut bins)
+    let peak_bin: u64 = 0
+    for b in 1u64..DSP_SPECTRUM_BINS {
+        if bins[b] > bins[peak_bin] { peak_bin = b }
+    }
+    assert peak_bin >= 33 && peak_bin <= 39
+    assert bins[peak_bin] > -15.0
+}
+
+// 11. Mono-Smart Microphone Noise Suppression (1-sided XLR Left-only stays centered mono)
+test "11: Mono-Smart denoiser preserves 1-sided XLR L-only without -6dB loss" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    dsp_set_prefer_mono(mut dsp, true)
+    let p = dsp_default_params()
+    p.noise_supp_enabled = true
+    p.high_pass_hz = 80.0
+    p.noise_strength = 0.75
+    dsp_set_params(mut dsp, p)
+
+    let buf = Vec.filled<f32>(480 * 2, 0.0)
+    for blk in 0u64..12u64 {
+        for i in 0u64..480u64 {
+            buf[i * 2] = 0.35 * std.f64.sin(2.0 * TEST_PI * 440.0 * (blk * 480 + i).to_f64() / 48000.0).to_f32()
+            buf[i * 2 + 1] = 0.0
+        }
+        dsp_process(mut dsp, mut buf, 480)
+    }
+    let max_diff: f32 = 0.0
+    let l_peak: f32 = 0.0
+    for i in 0u64..480u64 {
+        let d = abs_f32(buf[i * 2] - buf[i * 2 + 1])
+        let a = abs_f32(buf[i * 2])
+        if d > max_diff { max_diff = d }
+        if a > l_peak { l_peak = a }
+    }
+    assert max_diff < 1.0e-6
+    assert l_peak > 0.15
+}
+
+// 12. Mono-Smart Full Pro DSP Chain Parity (mono fast-path matches stereo bit-accurately!)
+test "12: Mono-Smart Full Pro DSP chain parity vs stereo path" {
+    let dsp_mono = dsp_new()
+    let dsp_stereo = dsp_new()
+    dsp_prepare(mut dsp_mono, 48000.0)
+    dsp_prepare(mut dsp_stereo, 48000.0)
+    dsp_set_prefer_mono(mut dsp_mono, true)
+    dsp_set_prefer_mono(mut dsp_stereo, false)
+
+    let p = dsp_default_params()
+    p.gain_enabled = true
+    p.gain_db = 3.0
+    p.pan = 0.0
+    p.noise_supp_enabled = true
+    p.high_pass_hz = 85.0
+    p.noise_strength = 0.0
+    p.gate_enabled = true
+    p.gate_threshold_db = -45.0
+    p.eq_enabled = true
+    p.eq_bands[0] = EqBandSpec { enabled: true, filter_type: 5, frequency_hz: 80.0, gain_db: 0.0, q: 0.71 }
+    p.eq_bands[2] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 250.0, gain_db: -3.5, q: 1.4 }
+    p.eq_bands[5] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 4000.0, gain_db: 3.0, q: 1.2 }
+    p.de_esser_enabled = true
+    p.de_esser_freq_hz = 6500.0
+    p.de_esser_thresh_db = -26.0
+    p.de_esser_range_db = 12.0
+    p.de_esser_split_band = true
+    p.comp_enabled = true
+    p.comp_threshold_db = -20.0
+    p.comp_ratio = 4.0
+    p.comp_lookahead_ms = 2.0
+    p.comp_sc_hpf_hz = 90.0
+    p.comp_mix = 0.85
+    p.limiter_enabled = true
+    p.limiter_ceiling_db = -1.0
+    dsp_set_params(mut dsp_mono, p)
+    dsp_set_params(mut dsp_stereo, p)
+
+    let worst_diff: f32 = 0.0
+    let worst_lr: f32 = 0.0
+    for blk in 0u64..10u64 {
+        let bm = Vec.filled<f32>(480 * 2, 0.0)
+        let bs = Vec.filled<f32>(480 * 2, 0.0)
+        for i in 0u64..480u64 {
+            let t = (blk * 480 + i).to_f64() / 48000.0
+            let s = (0.25 * std.f64.sin(2.0 * TEST_PI * 320.0 * t) + 0.18 * std.f64.sin(2.0 * TEST_PI * 6500.0 * t)).to_f32()
+            bm[i * 2] = s
+            bm[i * 2 + 1] = s
+            bs[i * 2] = s
+            bs[i * 2 + 1] = s
+        }
+        dsp_process(mut dsp_mono, mut bm, 480)
+        dsp_process(mut dsp_stereo, mut bs, 480)
+        for i in 0u64..480u64 {
+            let dm = abs_f32(bm[i * 2] - bs[i * 2])
+            let dlr = abs_f32(bm[i * 2] - bm[i * 2 + 1])
+            if dm > worst_diff { worst_diff = dm }
+            if dlr > worst_lr { worst_lr = dlr }
+        }
+    }
+    assert worst_diff < 1.0e-5
+    assert worst_lr < 1.0e-7
+}
+
+// 13. 1-Sided XLR Input 2 (L=0, R=440 Hz) Preservation under Mono-Smart Full Pro DSP
+test "13: 1-sided XLR Input 2 (R-only) preserved and centered through Full Pro DSP" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    dsp_set_prefer_mono(mut dsp, true)
+    let p = dsp_default_params()
+    p.noise_supp_enabled = true
+    p.high_pass_hz = 80.0
+    p.noise_strength = 0.75
+    p.eq_enabled = true
+    p.eq_bands[5] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 3500.0, gain_db: 2.0, q: 1.2 }
+    p.comp_enabled = true
+    p.comp_threshold_db = -18.0
+    p.limiter_enabled = true
+    dsp_set_params(mut dsp, p)
+
+    let buf = Vec.filled<f32>(480 * 2, 0.0)
+    for blk in 0u64..12u64 {
+        for i in 0u64..480u64 {
+            buf[i * 2] = 0.0
+            buf[i * 2 + 1] = 0.35 * std.f64.sin(2.0 * TEST_PI * 440.0 * (blk * 480 + i).to_f64() / 48000.0).to_f32()
+        }
+        dsp_process(mut dsp, mut buf, 480)
+    }
+    let max_diff: f32 = 0.0
+    let l_peak: f32 = 0.0
+    for i in 0u64..480u64 {
+        let d = abs_f32(buf[i * 2] - buf[i * 2 + 1])
+        let a = abs_f32(buf[i * 2])
+        if d > max_diff { max_diff = d }
+        if a > l_peak { l_peak = a }
+    }
+    assert max_diff < 1.0e-6
+    assert l_peak > 0.12
+}
+
+// 14. Multi-Block Continuous StereoResampler Boundary Continuity (Zero Block-Boundary Clicks!)
+test "14: Multi-block continuous StereoResampler has zero block-boundary clicks" {
+    let rs = ResamplerState {}
+    resampler_reset(mut rs, 44100.0, 48000.0)
+    let all_out = Vec.new<f32>()
+    let blk_out = Vec.filled<f32>(1024 * 2, 0.0)
+    let sample_idx: u64 = 0
+    for _b in 0u64..20u64 {
+        let inp = make_sine_stereo(441, 1000.0, 44100.0, 0.5, true, sample_idx)
+        sample_idx += 441
+        let got = resampler_process(mut rs, inp, 441, mut blk_out, 1024)
+        for j in 0u64..(got * 2) {
+            all_out.push(blk_out[j])
+        }
+    }
+    let total_f = all_out.len() / 2
+    assert total_f >= 9595 && total_f <= 9605
+    let max_step: f32 = 0.0
+    for i in 20u64..total_f {
+        let dl = abs_f32(all_out[i * 2] - all_out[(i - 1) * 2])
+        let dr = abs_f32(all_out[i * 2 + 1] - all_out[(i - 1) * 2 + 1])
+        let m = std.f32.max(dl, dr)
+        if m > max_step { max_step = m }
+    }
+    assert max_step < 0.070
+}
+
+// 15. Concurrent SPSC Atomic Cursor clear() Safety Stress Test (2 OS threads via PoolTasks!)
+test "15: Concurrent SPSC AtomicSpscCursor clear() never underflows across OS threads" {
+    provide { std.tasks.PoolTasks } {
+        let cursor = spsc_cursor_new(4096)
+        let done = std.sync.Atomic.new<bool>(false)
+        let bad = std.sync.Atomic.new<bool>(false)
+        scope {
+            let prod = fork {
+                for _i in 0u64..4000u64 {
+                    let _ = spsc_advance_write(cursor, 256)
+                }
+                done.store(true, std.sync.Ordering.Release)
+            }
+            let clears: u64 = 0
+            while !done.load(std.sync.Ordering.Acquire) {
+                let av = spsc_available_read(cursor)
+                if av > cursor.capacity {
+                    bad.store(true, std.sync.Ordering.Relaxed)
+                }
+                if (clears & 3u64) == 0u64 {
+                    spsc_clear(cursor)
+                } else {
+                    let _ = spsc_advance_read(cursor, 128)
+                }
+                clears += 1
+            }
+            std.tasks.Task.join_ok(move prod)
+        }
+        assert !bad.load(std.sync.Ordering.Acquire)
+    }
+}
+
+// 16. Full Pure-Blood MixerGraph End-to-End Multi-Channel/Multi-Mix/Matrix/Monitor Routing & Telemetry
+test "16: Full Pure-Blood MixerGraph multi-channel routing, DSP, C1 clip, and monitor bus" {
+    let m = mixer_new(48000, 96)
+    mixer_upsert_channel(mut m, 1, MIXER_SRC_SYSTEM, 1.0, false)
+    mixer_upsert_channel(mut m, 2, MIXER_SRC_MIC, 1.0, false)
+    mixer_upsert_channel(mut m, 3, MIXER_SRC_SOUNDBOARD, 1.0, false)
+    mixer_upsert_mix(mut m, 1, 1.0, false)
+    mixer_upsert_mix(mut m, 2, 1.0, false)
+    mixer_set_cell(mut m, 1, 1, CellRoute.Live, 1.0)
+    mixer_set_cell(mut m, 2, 2, CellRoute.Live, 1.0)
+    mixer_set_cell(mut m, 3, 1, CellRoute.Live, 0.8)
+    mixer_set_monitor(mut m, 1, 1.0, false)
+
+    let p = dsp_default_params()
+    p.eq_enabled = true
+    p.eq_bands[2] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 1000.0, gain_db: 3.0, q: 1.2 }
+    p.limiter_enabled = true
+    p.limiter_ceiling_db = -1.0
+    assert mixer_set_channel_dsp(mut m, 2, p)
+
+    for b in 0u64..15u64 {
+        let sys_in = make_sine_stereo(96, 440.0, 48000.0, 0.4, false, b * 96)
+        let mic_in = make_sine_stereo(96, 1000.0, 48000.0, 0.5, false, b * 96)
+        assert mixer_feed_channel(mut m, 1, sys_in, 96)
+        assert mixer_feed_channel(mut m, 2, mic_in, 96)
+        mixer_process_block(mut m, 96)
+    }
+
+    assert m.telemetry.total_blocks == 15
+    assert abs_f32(m.telemetry.audio_latency_ms - 2.0) < 0.01
+    assert m.mixes[0].meter.peak_l > 0.25
+    assert m.mixes[1].meter.peak_l > 0.25
+    assert peak_of(m.monitor_buf[0u64..192u64]) > 0.25
+    assert peak_of(m.monitor_buf[0u64..192u64]) <= 1.001
+}
+
+// 17. ASRC Clock-Drift Glide Transition Continuity (Bypass -> +0.25% -> -0.25% -> Bypass)
+test "17: ASRC Clock-Drift Glide transitions are click-free" {
+    let rs = ResamplerState {}
+    resampler_reset(mut rs, 48000.0, 48000.0)
+    let all_out = Vec.new<f32>()
+    let tmp = Vec.filled<f32>(1024 * 2, 0.0)
+    let sample_idx: u64 = 0
+    for b in 0u64..16u64 {
+        let inp = make_sine_stereo(480, 1000.0, 48000.0, 0.5, true, sample_idx)
+        sample_idx += 480
+        if b < 4 {
+            for j in 0u64..960u64 { all_out.push(inp[j]) }
+            resampler_seed_history(mut rs, inp, 480)
+        } else if b < 8 {
+            resampler_set_ratio(mut rs, 1.0025)
+            let got = resampler_process(mut rs, inp, 480, mut tmp, 1024)
+            for j in 0u64..(got * 2) { all_out.push(tmp[j]) }
+        } else if b < 12 {
+            resampler_set_ratio(mut rs, 0.9975)
+            let got = resampler_process(mut rs, inp, 480, mut tmp, 1024)
+            for j in 0u64..(got * 2) { all_out.push(tmp[j]) }
+        } else {
+            if b == 12 {
+                let fl = resampler_flush_to_bypass(mut rs, mut tmp, 1024)
+                for j in 0u64..(fl * 2) { all_out.push(tmp[j]) }
+            }
+            for j in 0u64..960u64 { all_out.push(inp[j]) }
+        }
+    }
+    let total_f = all_out.len() / 2
+    let max_step: f32 = 0.0
+    for i in 10u64..total_f {
+        let dl = abs_f32(all_out[i * 2] - all_out[(i - 1) * 2])
+        let dr = abs_f32(all_out[i * 2 + 1] - all_out[(i - 1) * 2 + 1])
+        let m = std.f32.max(dl, dr)
+        if m > max_step { max_step = m }
+    }
+    assert max_step < 0.095
+}
+
+// 18. 1.5 ms Lookahead Clipguard Limiter: +6 dB drive -> peak <= 0.895, THD < 2%, 0 flat-tops
+test "18: Lookahead Clipguard Limiter +6dB drive has <2% THD and zero flat-tops" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    dsp_set_prefer_mono(mut dsp, true)
+    let p = dsp_default_params()
+    p.limiter_enabled = true
+    p.limiter_ceiling_db = -1.0
+    p.limiter_release_ms = 60.0
+    dsp_set_params(mut dsp, p)
+
+    let n: u64 = 9600
+    let freq: f64 = 200.0
+    let buf = make_sine_stereo(n, freq, 48000.0, 1.8, false, 0)
+    let off: u64 = 0
+    while off < n {
+        let blk = buf.slice(off * 2, (off + 480) * 2)
+        dsp_process(mut dsp, mut blk, 480)
+        for j in 0u64..960u64 { buf[off * 2 + j] = blk[j] }
+        off += 480
+    }
+
+    assert peak_of(buf) <= 0.895
+
+    let start: u64 = 4800
+    let len: u64 = 4800
+    let cos_sum: f64 = 0.0
+    let sin_sum: f64 = 0.0
+    let tot_pow: f64 = 0.0
+    let flat_pairs: u64 = 0
+    for i in start..(start + len) {
+        let x = buf[i * 2].to_f64()
+        let ang = 2.0 * TEST_PI * freq * i.to_f64() / 48000.0
+        cos_sum += x * std.f64.cos(ang)
+        sin_sum += x * std.f64.sin(ang)
+        tot_pow += x * x
+        if i > start && abs_f32(buf[i * 2]) > 0.885 && abs_f32(buf[i * 2] - buf[(i - 1) * 2]) < 1.0e-4 {
+            flat_pairs += 1
+        }
+    }
+    let fund_amp = 2.0 * std.f64.hypot(cos_sum, sin_sum) / len.to_f64()
+    let fund_pow = 0.5 * fund_amp * fund_amp * len.to_f64()
+    let harm_pow = if tot_pow > fund_pow { tot_pow - fund_pow } else { 0.0 }
+    let thd_pct = 100.0 * std.f64.sqrt(harm_pow / std.f64.max(fund_pow, 1.0e-12))
+    assert thd_pct < 2.0
+    assert flat_pairs == 0
+}
+
+// 19. Pure-Blood Adaptive Voice Denoiser: clean speech unity gain & >18 dB broadband hiss suppression
+test "19: Pure-Blood Voice Denoiser preserves clean speech unity and suppresses hiss >18dB" {
+    let dn = denoiser_new()
+    denoiser_prepare(mut dn, 48000.0)
+    denoiser_set_prefer_mono(mut dn, true)
+
+    // 1.0s realistic harmonic glottal speech cadence @ 40% strength
+    let frames: u64 = 100 * 480
+    let speech = Vec.filled<f32>(frames * 2, 0.0)
+    let phase: f64 = 0.0
+    for i in 0u64..frames {
+        let t = i.to_f64() / 48000.0
+        let cyc = t - std.f64.floor(t / 0.25) * 0.25
+        let env: f64 = if cyc < 0.18 { std.f64.sin(TEST_PI * (cyc / 0.18)) } else { 0.0 }
+        let f0 = 125.0 + 18.0 * std.f64.sin(2.0 * TEST_PI * 2.1 * t)
+        phase += 2.0 * TEST_PI * f0 / 48000.0
+        let f1 = 600.0 + 150.0 * std.f64.sin(2.0 * TEST_PI * 1.3 * t)
+        let f2 = 1600.0 + 450.0 * std.f64.cos(2.0 * TEST_PI * 1.9 * t)
+        let v: f64 = 0.0
+        for h in 1u64..16u64 {
+            let fh = f0 * h.to_f64()
+            let d1 = (fh - f1) / 140.0
+            let d2 = (fh - f2) / 220.0
+            let w = std.f64.exp(-(d1 * d1)) + 0.70 * std.f64.exp(-(d2 * d2))
+            v += w * std.f64.sin(phase * h.to_f64())
+        }
+        let s = (v * env * 0.14).to_f32()
+        speech[i * 2] = s
+        speech[i * 2 + 1] = s
+    }
+    let in_rms = rms_of(speech, 15 * 480)
+    let off: u64 = 0
+    while off < frames {
+        let blk = speech.slice(off * 2, (off + 480) * 2)
+        denoiser_process(mut dn, mut blk, 480, 0.40)
+        for j in 0u64..960u64 { speech[off * 2 + j] = blk[j] }
+        off += 480
+    }
+    let out_rms = rms_of(speech, 15 * 480)
+    let gain_db = 20.0 * std.f32.log10(std.f32.max(out_rms, 1.0e-9) / std.f32.max(in_rms, 1.0e-9))
+    assert gain_db > -2.5 && gain_db < 1.5
+
+    // Feed steady broadband hiss @ 85% strength -> strong >18 dB suppression!
+    denoiser_reset(mut dn)
+    let n_frames: u64 = 80 * 480
+    let hiss = Vec.filled<f32>(n_frames * 2, 0.0)
+    let rng: u32 = 0x1234_5678u32
+    for i in 0u64..n_frames {
+        rng = rng.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+        let r = ((((rng >> 8u32) & 0x00ff_ffffu32).to_f32() / 8388608.0) - 1.0) * 0.04
+        hiss[i * 2] = r
+        hiss[i * 2 + 1] = r
+    }
+    let hiss_in = rms_of(hiss, 30 * 480)
+    off = 0
+    while off < n_frames {
+        let blk = hiss.slice(off * 2, (off + 480) * 2)
+        denoiser_process(mut dn, mut blk, 480, 0.85)
+        for j in 0u64..960u64 { hiss[off * 2 + j] = blk[j] }
+        off += 480
+    }
+    let hiss_out = rms_of(hiss, 40 * 480)
+    let atten_db = 20.0 * std.f32.log10(std.f32.max(hiss_in, 1.0e-9) / std.f32.max(hiss_out, 1.0e-9))
+    assert atten_db > 18.0
+}
+
+// 20. DSP NaN/Inf Self-Healing & Immediate Finite Recovery
+test "20: DSP chain self-heals immediately after NaN/Inf input" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let p = dsp_default_params()
+    p.eq_enabled = true
+    p.eq_bands[2] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 1000.0, gain_db: 4.0, q: 1.2 }
+    p.comp_enabled = true
+    p.de_esser_enabled = true
+    p.limiter_enabled = true
+    dsp_set_params(mut dsp, p)
+
+    let poisoned = Vec.filled<f32>(480 * 2, 0.25)
+    poisoned[10] = 0.0 / 0.0
+    poisoned[11] = 1.0 / 0.0
+    dsp_process(mut dsp, mut poisoned, 480)
+
+    let clean = make_sine_stereo(480, 1000.0, 48000.0, 0.3, false, 0)
+    dsp_process(mut dsp, mut clean, 480)
+    for i in 0u64..clean.len() {
+        assert is_finite_f32(clean[i])
+    }
+    assert rms_of(clean, 40) > 0.15
+}
+
+// 21. Pure-Blood Voice Denoiser Non-48 kHz (44.1 kHz & 96 kHz) Stability with NaN injection
+test "21: Pure-Blood Voice Denoiser finite & audible at 44.1kHz and 96kHz with NaN injection" {
+    let rates: Vec<f32> = [44100.0, 96000.0]
+    let nan: f32 = 0.0 / 0.0
+    for ri in 0u64..rates.len() {
+        let sr = rates[ri]
+        let dn = denoiser_new()
+        denoiser_prepare(mut dn, sr)
+        denoiser_set_prefer_mono(mut dn, true)
+        let blk: u64 = if sr > 60000.0 { 960 } else { 441 }
+        let buf = Vec.filled<f32>(blk * 2, 0.0)
+        let max_out: f32 = 0.0
+        for b in 0u64..25u64 {
+            for i in 0u64..blk {
+                let s = if b < 4 {
+                    0.0
+                } else {
+                    0.25 * std.f64.sin(2.0 * TEST_PI * 300.0 * (b * blk + i).to_f64() / sr.to_f64()).to_f32()
+                }
+                buf[i * 2] = s
+                buf[i * 2 + 1] = s
+            }
+            if b == 10 { buf[0] = nan }
+            denoiser_process(mut dn, mut buf, blk, 0.70)
+            for j in 0u64..buf.len() {
+                assert is_finite_f32(buf[j])
+                let a = abs_f32(buf[j])
+                if a > max_out { max_out = a }
+            }
+        }
+        assert max_out > 0.05 && max_out < 2.0
+    }
+}
+
+// 22. Regression & Fuzz: Resampler NaN/Inf/Extreme Ratios & Tiny Block Sizes (1..5 frames)
+test "22: Resampler NaN/Inf/extreme ratios and tiny block sizes produce strictly finite output" {
+    let rs = ResamplerState {}
+    let qnan: f64 = 0.0 / 0.0
+    let pinf: f64 = 1.0 / 0.0
+    let ninf: f64 = -1.0 / 0.0
+
+    resampler_reset(mut rs, qnan, pinf)
+    resampler_set_rates(mut rs, ninf, 0.0)
+    resampler_set_ratio(mut rs, qnan)
+    resampler_set_ratio(mut rs, pinf)
+    resampler_set_ratio(mut rs, ninf)
+    resampler_set_ratio(mut rs, -5.0)
+    resampler_set_ratio(mut rs, 1000.0)
+    resampler_reset(mut rs, 10.0, 48000.0)
+
+    let out = Vec.filled<f32>(512 * 2, 0.0)
+    for in_f in 1u64..6u64 {
+        let inp = make_sine_stereo(in_f, 440.0, 48000.0, 0.25, true, 0)
+        resampler_set_ratio(mut rs, 0.05)
+        let n1 = resampler_process(mut rs, inp, in_f, mut out, 512)
+        for j in 0u64..(n1 * 2) { assert is_finite_f32(out[j]) }
+
+        resampler_set_ratio(mut rs, 20.0)
+        let n2 = resampler_process(mut rs, inp, in_f, mut out, 512)
+        for j in 0u64..(n2 * 2) { assert is_finite_f32(out[j]) }
+
+        resampler_set_ratio(mut rs, qnan)
+        let n3 = resampler_process(mut rs, inp, in_f, mut out, 512)
+        for j in 0u64..(n3 * 2) { assert is_finite_f32(out[j]) }
+    }
+}
+
+// 23. Regression & Fuzz: DSP NaN/Inf Params & Boundary Frame Counts (0..5, 511..513)
+test "23: DSP NaN/Inf parameter fuzz and boundary frame counts in mono & stereo" {
+    let fnan: f32 = 0.0 / 0.0
+    let finf: f32 = 1.0 / 0.0
+    let fninf: f32 = -1.0 / 0.0
+
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, fnan)
+    let p = dsp_default_params()
+    p.gain_enabled = true
+    p.gain_db = fnan
+    p.pan = finf
+    p.noise_supp_enabled = true
+    p.high_pass_hz = fninf
+    p.noise_strength = fnan
+    p.gate_enabled = true
+    p.gate_threshold_db = fnan
+    p.gate_attack_ms = finf
+    p.gate_hold_ms = fninf
+    p.gate_release_ms = fnan
+    p.gate_range_db = finf
+    p.eq_enabled = true
+    for b in 0u64..8u64 {
+        p.eq_bands[b] = EqBandSpec {
+            enabled: true,
+            filter_type: (b % 7).to_i32(),
+            frequency_hz: if (b & 1u64) != 0u64 { fnan } else { finf },
+            gain_db: if (b & 1u64) != 0u64 { fninf } else { fnan },
+            q: if (b % 3) == 0 { 0.0 } else { fnan },
+        }
+    }
+    p.comp_enabled = true
+    p.comp_threshold_db = fnan
+    p.comp_ratio = finf
+    p.comp_attack_ms = fninf
+    p.comp_release_ms = fnan
+    p.comp_makeup_db = finf
+    p.comp_knee_db = fnan
+    p.comp_sc_hpf_hz = finf
+    p.comp_mix = fnan
+    p.comp_auto_makeup = true
+    p.comp_lookahead_ms = finf
+    p.de_esser_enabled = true
+    p.de_esser_freq_hz = fnan
+    p.de_esser_thresh_db = finf
+    p.de_esser_amount = fninf
+    p.de_esser_range_db = fnan
+    p.de_esser_bandwidth_q = finf
+    p.de_esser_split_band = true
+    p.limiter_enabled = true
+    p.limiter_ceiling_db = fnan
+    p.limiter_release_ms = finf
+    dsp_set_params(mut dsp, p)
+
+    let sizes: Vec<u64> = [0, 1, 2, 3, 4, 5, 511, 512, 513]
+    let modes: Vec<bool> = [true, false]
+    for mi in 0u64..modes.len() {
+        let mono = modes[mi]
+        dsp_set_prefer_mono(mut dsp, mono)
+        for si in 0u64..sizes.len() {
+            let frames = sizes[si]
+            let alloc_f = if frames > 0 { frames } else { 1 }
+            let buf = Vec.filled<f32>(alloc_f * 2, 0.0)
+            for i in 0u64..frames {
+                let s = 0.4 * std.f64.sin(2.0 * TEST_PI * 1000.0 * i.to_f64() / 48000.0).to_f32()
+                buf[i * 2] = if (i % 17) == 0 { fnan } else { s }
+                buf[i * 2 + 1] = if mono { buf[i * 2] } else if (i % 23) == 0 { finf } else { -s }
+            }
+            dsp_process(mut dsp, mut buf, frames)
+            for j in 0u64..(frames * 2) {
+                assert is_finite_f32(buf[j])
+            }
+        }
+    }
+}
+
+// 24. Regression Test (Issue #3): ASRC Zero-Crossing (ratio==1.0) Anti-Static Continuity
+test "24: ASRC zero-crossing (ratio==1.0) stays continuous with zero static clicks" {
+    let rs = ResamplerState {}
+    resampler_reset(mut rs, 48000.0, 48000.0)
+    let all_out = Vec.new<f32>()
+    let tmp = Vec.filled<f32>(1024 * 2, 0.0)
+    let ratios: Vec<f64> = [
+        1.0, 1.0, 1.0020, 1.0010, 1.0000, 0.9990, 1.0000, 1.0005, 1.0000, 0.9985,
+        1.0000, 1.0015, 1.0000, 0.9995, 1.0000,
+    ]
+    let sample_idx: u64 = 0
+    for b in 0u64..45u64 {
+        let inp = make_sine_stereo(480, 1000.0, 48000.0, 0.5, true, sample_idx)
+        sample_idx += 480
+        let r = ratios[b % 15]
+        if b == 15 || b == 30 {
+            let fl = resampler_flush_to_bypass(mut rs, mut tmp, 1024)
+            for j in 0u64..(fl * 2) { all_out.push(tmp[j]) }
+            assert resampler_is_bypass(rs)
+            for j in 0u64..960u64 { all_out.push(inp[j]) }
+            resampler_seed_history(mut rs, inp, 480)
+        } else if b < 2 {
+            for j in 0u64..960u64 { all_out.push(inp[j]) }
+            resampler_seed_history(mut rs, inp, 480)
+        } else {
+            let was_interp = !resampler_is_bypass(rs)
+            resampler_set_ratio(mut rs, r)
+            if was_interp || abs_f64(r - 1.0) >= 1.0e-6 {
+                assert !resampler_is_bypass(rs)
+            }
+            let got = resampler_process(mut rs, inp, 480, mut tmp, 1024)
+            for j in 0u64..(got * 2) { all_out.push(tmp[j]) }
+        }
+    }
+    let total_f = all_out.len() / 2
+    let max_step: f32 = 0.0
+    for i in 10u64..total_f {
+        let dl = abs_f32(all_out[i * 2] - all_out[(i - 1) * 2])
+        let dr = abs_f32(all_out[i * 2 + 1] - all_out[(i - 1) * 2 + 1])
+        let m = std.f32.max(dl, dr)
+        if m > max_step { max_step = m }
+    }
+    assert max_step < 0.095
+}
+
+// 25. Regression Test (Issue #3): End-to-End Ring + Hysteresis ASRC Convergence Under Clock Drift
+test "25: Hysteresis ASRC drift convergence enters and exits back to bypass click-free" {
+    let ring = ring_buffer_new(16384)
+    let rs = ResamplerState {}
+    resampler_reset(mut rs, 48000.0, 48000.0)
+    let queue = Vec.new<f32>()
+    let raw_tmp = Vec.filled<f32>(2048 * 2, 0.0)
+    let resamp_tmp = Vec.filled<f32>(2048 * 2, 0.0)
+    let blk_out = Vec.filled<f32>(480 * 2, 0.0)
+    let all_out = Vec.new<f32>()
+
+    let target_fill: u64 = 1200
+    let low_drift: u64 = 672
+    let high_drift: u64 = 2160
+    let drift_active = false
+    let entered: u64 = 0
+    let exited: u64 = 0
+    let prod_idx: u64 = 0
+
+    // Prime 1200 frames + 1200 frame burst -> avail = 2400 > high_drift
+    let p1 = make_sine_stereo(1200, 1000.0, 48000.0, 0.5, true, prod_idx)
+    prod_idx += 1200
+    let _ = ring_write(mut ring, p1, 1200)
+    let p2 = make_sine_stereo(1200, 1000.0, 48000.0, 0.5, true, prod_idx)
+    prod_idx += 1200
+    let _ = ring_write(mut ring, p2, 1200)
+
+    for b in 0u64..1500u64 {
+        if b > 0 {
+            let prod_n: u64 = if b < 750 {
+                if (b % 10) == 0 { 481 } else { 480 }
+            } else {
+                if (b % 10) == 0 { 479 } else { 480 }
+            }
+            let chunk = make_sine_stereo(prod_n, 1000.0, 48000.0, 0.5, true, prod_idx)
+            prod_idx += prod_n
+            let _ = ring_write(mut ring, chunk, prod_n)
+        }
+        let avail = ring_available_read(ring)
+        if !drift_active && (avail > high_drift || avail < low_drift) {
+            drift_active = true
+            entered += 1
+        } else if drift_active && avail >= (target_fill - 192) && avail <= (target_fill + 192) {
+            drift_active = false
+            exited += 1
+            let fl = resampler_flush_to_bypass(mut rs, mut resamp_tmp, 2048)
+            for j in 0u64..(fl * 2) { queue.push(resamp_tmp[j]) }
+        }
+        if drift_active {
+            let err = avail.to_i64() - target_fill.to_i64()
+            let nudge = clamp_f64(err.to_f64() / (48000.0 * 4.0), -0.0025, 0.0025)
+            resampler_set_ratio(mut rs, 1.0 + nudge)
+        }
+
+        if resampler_is_bypass(rs) && queue.is_empty() {
+            let got = ring_read(mut ring, mut blk_out, 480)
+            assert got == 480
+            resampler_seed_history(mut rs, blk_out, got)
+        } else {
+            let qf = queue.len() / 2
+            if qf < 480 {
+                let need_out = 480 - qf
+                let av_r = ring_available_read(ring)
+                let need_in = if resampler_is_bypass(rs) {
+                    std.num.min(av_r, need_out)
+                } else {
+                    std.num.min(av_r, std.f64.ceil(need_out.to_f64() * rs.ratio).to_u64() + 6)
+                }
+                let got_in = ring_read(mut ring, mut raw_tmp, need_in)
+                if resampler_is_bypass(rs) {
+                    for j in 0u64..(got_in * 2) { queue.push(raw_tmp[j]) }
+                    resampler_seed_history(mut rs, raw_tmp, got_in)
+                } else {
+                    let rf = resampler_process(mut rs, raw_tmp, got_in, mut resamp_tmp, 2048)
+                    for j in 0u64..(rf * 2) { queue.push(resamp_tmp[j]) }
+                }
+                qf = queue.len() / 2
+            }
+            assert qf >= 480
+            for j in 0u64..960u64 { blk_out[j] = queue[j] }
+            queue = queue.slice(960u64, queue.len())
+        }
+        for j in 0u64..960u64 { all_out.push(blk_out[j]) }
+    }
+
+    let total_f = all_out.len() / 2
+    let max_step: f32 = 0.0
+    for i in 10u64..total_f {
+        let dl = abs_f32(all_out[i * 2] - all_out[(i - 1) * 2])
+        let dr = abs_f32(all_out[i * 2 + 1] - all_out[(i - 1) * 2 + 1])
+        let m = std.f32.max(dl, dr)
+        if m > max_step { max_step = m }
+    }
+    assert entered >= 1
+    assert exited >= 1
+    assert max_step < 0.095
+}
+
+// 26. Ultra-Low-Latency 96-Frame (2.0 ms @ 48 kHz) Full Pro DSP & 3.1x Faster Smoother
+test "26: 96-frame (2.0ms) Low-Latency DSP and 0.025 smoother <= 2.6ms settle" {
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    let p = dsp_default_params()
+    p.eq_enabled = true
+    p.eq_bands[2] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 1000.0, gain_db: 3.0, q: 1.2 }
+    p.comp_enabled = true
+    p.limiter_enabled = true
+    dsp_set_params(mut dsp, p)
+
+    let last_rms: f32 = 0.0
+    for b in 0u64..50u64 {
+        let buf = make_sine_stereo(96, 1000.0, 48000.0, 0.35, false, b * 96)
+        dsp_process(mut dsp, mut buf, 96)
+        for j in 0u64..buf.len() { assert is_finite_f32(buf[j]) }
+        last_rms = rms_of(buf, 0)
+    }
+    assert last_rms > 0.20
+
+    let g: f32 = 0.0
+    let settle_samples: u64 = 0
+    for i in 1u64..501u64 {
+        g = g + (1.0 - g) * MIXER_SMOOTH_COEFF
+        if g >= 0.95 {
+            settle_samples = i
+            break
+        }
+    }
+    let settle_ms = settle_samples.to_f32() * 1000.0 / 48000.0
+    assert settle_samples > 0 && settle_ms <= 2.60
+}
+
+// 27. Pure-Blood Soundboard Engine: Polyphony, Modes, Trim/Fade, Waveform & WAV PCM16 Decode
+test "27: Pure-Blood SoundboardEngine polyphony, modes, fade, waveform, and WAV decoder" {
+    let sb = soundboard_new(48000)
+
+    // Synthesize a valid 44-byte header + 4800 stereo PCM16 frames WAV in memory
+    let frames: u64 = 4800
+    let data_bytes: u32 = (frames * 4).to_u32()
+    let wav = std.bytes.Bytes.with_capacity(44 + data_bytes.to_u64())
+    wav.push_str("RIFF")
+    wav.push_u32_le(36u32 + data_bytes)
+    wav.push_str("WAVE")
+    wav.push_str("fmt ")
+    wav.push_u32_le(16u32)
+    wav.push_u16_le(1u16)     // PCM
+    wav.push_u16_le(2u16)     // stereo
+    wav.push_u32_le(48000u32) // 48 kHz
+    wav.push_u32_le(192000u32)
+    wav.push_u16_le(4u16)
+    wav.push_u16_le(16u16)
+    wav.push_str("data")
+    wav.push_u32_le(data_bytes)
+    for i in 0u64..frames {
+        let s = (0.5 * std.f64.sin(2.0 * TEST_PI * 440.0 * i.to_f64() / 48000.0) * 32767.0).to_i32().to_i16()
+        wav.push_u16_le(s.to_u16())
+        wav.push_u16_le(s.to_u16())
+    }
+    let wav_vec = std.bytes.Bytes.into_vec(move wav)
+    assert soundboard_load_wav(mut sb, 1, wav_vec, 1.0, PLAY_TOGGLE, 0.0, 0.0, 0.01, 0.01)
+
+    let peaks = Vec.filled<f32>(32, 0.0)
+    let (pcnt, dur) = soundboard_get_waveform(sb, 1, mut peaks)
+    assert pcnt == 32 && abs_f32(dur - 0.1) < 0.005 && peaks[16] > 0.40
+
+    assert soundboard_trigger(mut sb, 1)
+    assert sb.active_voice_count == 1
+    let mix = Vec.filled<f32>(960 * 2, 0.0)
+    soundboard_render_add(mut sb, mut mix, 960)
+    assert rms_of(mix, 480) > 0.25
+
+    // Toggle mode stops cleanly via 6 ms fade
+    assert soundboard_trigger(mut sb, 1)
+    soundboard_render_add(mut sb, mut mix, 480)
+    assert sb.active_voice_count == 0
+}
+
+// 28. Compiler-Enforced Zero-Heap-Allocation Proof Across Full Pure-Blood Engine Hot Path!
+@budget(max_heap_allocs: 0)
+priv fn exercise_full_blood_engine_rt(mut m: MixerGraph, src: [f32]) {
+    let _ = mixer_feed_channel(mut m, 1, src, 96)
+    mixer_process_block(mut m, 96)
+}
+
+test "28: Zero-allocation @budget proof across full Pure-Blood MixerGraph + Pro DSP + Soundboard" {
+    let m = mixer_new(48000, 96)
+    mixer_upsert_channel(mut m, 1, MIXER_SRC_MIC, 0.9, false)
+    mixer_upsert_channel(mut m, 2, MIXER_SRC_SOUNDBOARD, 0.8, false)
+    mixer_upsert_mix(mut m, 1, 1.0, false)
+    mixer_set_cell(mut m, 1, 1, CellRoute.Live, 1.0)
+    mixer_set_cell(mut m, 2, 1, CellRoute.Live, 1.0)
+    mixer_set_monitor(mut m, 1, 1.0, false)
+
+    let p = dsp_default_params()
+    p.gain_enabled = true
+    p.noise_supp_enabled = true
+    p.gate_enabled = true
+    p.eq_enabled = true
+    p.eq_bands[2] = EqBandSpec { enabled: true, filter_type: 1, frequency_hz: 1000.0, gain_db: 3.0, q: 1.2 }
+    p.de_esser_enabled = true
+    p.comp_enabled = true
+    p.limiter_enabled = true
+    let _ = mixer_set_channel_dsp(mut m, 1, p)
+
+    let pad_pcm = make_sine_stereo(2400, 520.0, 48000.0, 0.4, false, 0)
+    let _ = soundboard_load_pcm(mut m.soundboard, 1, pad_pcm, 48000, 0.8, PLAY_OVERLAP, 0.0, 0.0, 0.0, 0.0)
+    let _ = soundboard_trigger(mut m.soundboard, 1)
+
+    let src = make_sine_stereo(96, 440.0, 48000.0, 0.35, false, 0)
+    exercise_full_blood_engine_rt(mut m, src)
+    assert m.telemetry.total_blocks == 1
+    assert peak_of(m.monitor_buf[0u64..192u64]) > 0.0
+}
+
+test "29: SourceType enum matches config.json (Apps=0, Mic=1, Loopback=2, Soundboard=3, System=4)" {
+    assert MIXER_SRC_APPS == 0
+    assert MIXER_SRC_MIC == 1
+    assert MIXER_SRC_LOOPBACK == 2
+    assert MIXER_SRC_SOUNDBOARD == 3
+    assert MIXER_SRC_SYSTEM == 4
+
+    let m = mixer_new(48000, 96)
+    mixer_upsert_channel(mut m, 10, MIXER_SRC_LOOPBACK, 1.0, false)
+    mixer_upsert_channel(mut m, 11, MIXER_SRC_SOUNDBOARD, 1.0, false)
+    mixer_upsert_mix(mut m, 1, 1.0, false)
+    mixer_set_cell(mut m, 10, 1, CellRoute.Live, 1.0)
+    mixer_set_cell(mut m, 11, 1, CellRoute.Live, 1.0)
+
+    let pad_pcm = make_sine_stereo(960, 440.0, 48000.0, 0.5, false, 0)
+    let _ = soundboard_load_pcm(mut m.soundboard, 1, pad_pcm, 48000, 1.0, PLAY_OVERLAP, 0.0, 0.0, 0.0, 0.0)
+    let _ = soundboard_trigger(mut m.soundboard, 1)
+    mixer_process_block(mut m, 96)
+
+    // Loopback (2) stays silent; Soundboard (3) renders the triggered pad!
+    assert peak_of(m.channels[0].audio_buf[0u64..192u64]) < 1.0e-6
+    assert peak_of(m.channels[1].audio_buf[0u64..192u64]) > 0.1
+}

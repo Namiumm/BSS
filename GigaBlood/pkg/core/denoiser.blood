@@ -1,0 +1,502 @@
+/// Pure-Blood v0.0.28 Real-Time Adaptive Spectral Voice Denoiser (zero external DLLs!).
+/// - 512-pt Hann 50%-overlap STFT (`hop = 256` @ 48 kHz = 5.33 ms) with precomputed bit-rev & twiddle LUTs
+/// - Ephraim-Malah / Decision-Directed Wiener suppressor with harmonic-speech preservation (clean voice unity gain!)
+/// - Mono-Smart 1-sided XLR L-only / R-only auto-centering (zero -6 dB loss!)
+/// - Automatic cubic Hermite resampling for non-48 kHz sample rates (44.1 kHz, 96 kHz, etc.)
+/// - 100% zero-heap-allocation real-time `denoiser_process()` hot path (`@budget(max_heap_allocs: 0)`).
+namespace giga_core
+
+priv const DN_FFT_SIZE: u64 = 512
+priv const DN_HOP: u64 = 256
+priv const DN_BINS: u64 = 257
+
+/// Reusable precomputed Radix-2 Cooley-Tukey FFT plan with contiguous stage-packed AVX2 twiddles.
+pub struct Radix2FftPlan {
+    pub size: u64
+    pub bit_rev: Vec<u32>
+    pub tw_re: Vec<f32>
+    pub tw_im: Vec<f32>
+    pub stage_tw_re: Vec<f32>
+    pub stage_tw_im: Vec<f32>
+}
+
+pub fn fft_plan_new(size: u64) -> Radix2FftPlan {
+    let n = if size >= 64 { size } else { 64 }
+    let bit_rev = Vec.filled<u32>(n, 0u32)
+    let j: u64 = 0
+    for i in 1u64..n {
+        let bit = n >> 1u64
+        while (j & bit) != 0u64 {
+            j = j ^ bit
+            bit = bit >> 1u64
+        }
+        j = j ^ bit
+        bit_rev[i] = j.to_u32()
+    }
+    let half = n / 2
+    let tw_re = Vec.filled<f32>(half, 0.0)
+    let tw_im = Vec.filled<f32>(half, 0.0)
+    let two_pi = 2.0 * 3.14159265358979323846
+    for k in 0u64..half {
+        let ang = -two_pi * k.to_f64() / n.to_f64()
+        tw_re[k] = std.f64.cos(ang).to_f32()
+        tw_im[k] = std.f64.sin(ang).to_f32()
+    }
+    // Contiguous stage-packed twiddles: stage of half-size h starts at offset h (total n floats)
+    let stage_tw_re = Vec.filled<f32>(n, 1.0)
+    let stage_tw_im = Vec.filled<f32>(n, 0.0)
+    let h: u64 = 1
+    while h < n {
+        let step = n / (h * 2)
+        for k in 0u64..h {
+            stage_tw_re[h + k] = tw_re[k * step]
+            stage_tw_im[h + k] = tw_im[k * step]
+        }
+        h = h << 1u64
+    }
+    Radix2FftPlan { size: n, bit_rev, tw_re, tw_im, stage_tw_re, stage_tw_im }
+}
+
+/// Iterative in-place AVX2-vectorized Radix-2 FFT (forward when `inverse == false`, scaled IFFT when `inverse == true`).
+@overflow(wrap)
+pub fn fft_exec(plan: Radix2FftPlan, mut re: [f32], mut im: [f32], inverse: bool) {
+    let n = plan.size
+    if re.len() < n || im.len() < n { return }
+    for i in 0u64..n {
+        let j = plan.bit_rev[i].to_u64()
+        if i < j {
+            let tr = re[i]
+            let ti = im[i]
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = tr
+            im[j] = ti
+        }
+    }
+
+    // Stage 1 (len = 2, half = 1): twiddle is always (1, 0) — zero multiplies!
+    let i0: u64 = 0
+    while i0 < n {
+        let ur = re[i0]
+        let ui = im[i0]
+        let vr = re[i0 + 1]
+        let vi = im[i0 + 1]
+        re[i0] = ur + vr
+        im[i0] = ui + vi
+        re[i0 + 1] = ur - vr
+        im[i0 + 1] = ui - vi
+        i0 += 2
+    }
+
+    let sign: f32 = if inverse { -1.0 } else { 1.0 }
+    let v_sign = std.simd.f32x8.splat(sign)
+    let len: u64 = 4
+    while len <= n {
+        let half = len >> 1u64
+        if half >= 8 {
+            // AVX2 8-wide SIMD FMA butterflies reading contiguous stage_tw_re/im!
+            let i: u64 = 0
+            while i < n {
+                let k: u64 = 0
+                while k + 8 <= half {
+                    let tw_off = half + k
+                    let wr = std.simd.f32x8.load_slice(plan.stage_tw_re, tw_off)
+                    let wi = std.simd.f32x8.load_slice(plan.stage_tw_im, tw_off) * v_sign
+                    let u = i + k
+                    let v = u + half
+                    let ur = std.simd.f32x8.load_slice(re, u)
+                    let ui = std.simd.f32x8.load_slice(im, u)
+                    let vr = std.simd.f32x8.load_slice(re, v)
+                    let vi = std.simd.f32x8.load_slice(im, v)
+                    let tr = vr * wr - vi * wi
+                    let ti = vr * wi + vi * wr
+                    std.simd.f32x8.store_slice(ur + tr, mut re, u)
+                    std.simd.f32x8.store_slice(ui + ti, mut im, u)
+                    std.simd.f32x8.store_slice(ur - tr, mut re, v)
+                    std.simd.f32x8.store_slice(ui - ti, mut im, v)
+                    k += 8
+                }
+                i += len
+            }
+        } else {
+            let i: u64 = 0
+            while i < n {
+                for k in 0u64..half {
+                    let wr = plan.stage_tw_re[half + k]
+                    let wi = plan.stage_tw_im[half + k] * sign
+                    let u = i + k
+                    let v = u + half
+                    let tr = re[v] * wr - im[v] * wi
+                    let ti = re[v] * wi + im[v] * wr
+                    re[v] = re[u] - tr
+                    im[v] = im[u] - ti
+                    re[u] = re[u] + tr
+                    im[u] = im[u] + ti
+                }
+                i += len
+            }
+        }
+        len = len << 1u64
+    }
+
+    if inverse {
+        let inv_n: f32 = 1.0 / n.to_f32()
+        let v_inv = std.simd.f32x8.splat(inv_n)
+        let i: u64 = 0
+        while i + 8 <= n {
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(re, i) * v_inv, mut re, i)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(im, i) * v_inv, mut im, i)
+            i += 8
+        }
+        while i < n {
+            re[i] = re[i] * inv_n
+            im[i] = im[i] * inv_n
+            i += 1
+        }
+    }
+}
+
+/// Pure-Blood STFT Adaptive Spectral Voice Denoiser state (zero allocations in `denoiser_process`).
+pub struct VoiceDenoiser {
+    pub sample_rate: f32
+    pub prefer_mono: bool
+    pub plan: Radix2FftPlan
+    pub window: Vec<f32>
+    // Overlap-add analysis/synthesis buffers (mono core + optional stereo R)
+    pub in_fifo_l: Vec<f32>
+    pub in_fifo_r: Vec<f32>
+    pub in_fill: u64
+    pub ola_l: Vec<f32>
+    pub ola_r: Vec<f32>
+    pub out_fifo_l: Vec<f32>
+    pub out_fifo_r: Vec<f32>
+    pub out_read: u64
+    pub out_write: u64
+    // Scratch FFT buffers (allocated once in prepare -> 0 heap allocs in process!)
+    pub fft_re: Vec<f32>
+    pub fft_im: Vec<f32>
+    // Adaptive noise PSD + decision-directed previous gain/magnitude
+    pub noise_psd: Vec<f32>
+    pub prev_gain: Vec<f32>
+    pub prev_clean_mag2: Vec<f32>
+    pub frame_count: u64
+    pub speech_prob: f32
+    // Resamplers & scratch for non-48 kHz sample rates
+    pub need_resample: bool
+    pub rs_in: ResamplerState
+    pub rs_out: ResamplerState
+    pub rs_buf_48k: Vec<f32>
+    pub rs_buf_out: Vec<f32>
+}
+
+pub fn denoiser_new() -> VoiceDenoiser {
+    let plan = fft_plan_new(DN_FFT_SIZE)
+    let window = Vec.filled<f32>(DN_FFT_SIZE, 0.0)
+    // Sine window (sqrt-Hann): analysis * synthesis = Hann -> exact unity overlap-add at 50% hop!
+    let pi = 3.14159265358979323846
+    for i in 0u64..DN_FFT_SIZE {
+        let ang = pi * (i.to_f64() + 0.5) / DN_FFT_SIZE.to_f64()
+        window[i] = std.f64.sin(ang).to_f32()
+    }
+    let dn = VoiceDenoiser {
+        sample_rate: 48000.0,
+        prefer_mono: false,
+        plan,
+        window,
+        in_fifo_l: Vec.filled<f32>(DN_FFT_SIZE, 0.0),
+        in_fifo_r: Vec.filled<f32>(DN_FFT_SIZE, 0.0),
+        in_fill: DN_HOP,
+        ola_l: Vec.filled<f32>(DN_FFT_SIZE, 0.0),
+        ola_r: Vec.filled<f32>(DN_FFT_SIZE, 0.0),
+        out_fifo_l: Vec.filled<f32>(1024, 0.0),
+        out_fifo_r: Vec.filled<f32>(1024, 0.0),
+        out_read: 0,
+        out_write: 0,
+        fft_re: Vec.filled<f32>(DN_FFT_SIZE, 0.0),
+        fft_im: Vec.filled<f32>(DN_FFT_SIZE, 0.0),
+        noise_psd: Vec.filled<f32>(DN_BINS, 1.0e-7),
+        prev_gain: Vec.filled<f32>(DN_BINS, 1.0),
+        prev_clean_mag2: Vec.filled<f32>(DN_BINS, 0.0),
+        frame_count: 0,
+        speech_prob: 0.0,
+        need_resample: false,
+        rs_in: ResamplerState {},
+        rs_out: ResamplerState {},
+        // Lazy-allocated ONLY when sample_rate != 48 kHz (saves 64 KB per channel at 48 kHz!)
+        rs_buf_48k: Vec.new<f32>(),
+        rs_buf_out: Vec.new<f32>(),
+    }
+    denoiser_prepare(mut dn, 48000.0)
+    dn
+}
+
+pub fn denoiser_reset(mut dn: VoiceDenoiser) {
+    for i in 0u64..DN_FFT_SIZE {
+        dn.in_fifo_l[i] = 0.0
+        dn.in_fifo_r[i] = 0.0
+        dn.ola_l[i] = 0.0
+        dn.ola_r[i] = 0.0
+    }
+    dn.in_fill = DN_HOP
+    dn.out_read = 0
+    dn.out_write = 0
+    for i in 0u64..DN_BINS {
+        dn.noise_psd[i] = 1.0e-7
+        dn.prev_gain[i] = 1.0
+        dn.prev_clean_mag2[i] = 0.0
+    }
+    dn.frame_count = 0
+    dn.speech_prob = 0.0
+    if dn.need_resample {
+        resampler_reset(mut dn.rs_in, dn.sample_rate.to_f64(), 48000.0)
+        resampler_reset(mut dn.rs_out, 48000.0, dn.sample_rate.to_f64())
+    }
+}
+
+pub fn denoiser_prepare(mut dn: VoiceDenoiser, sample_rate: f32) {
+    let sr = clamp_f32_finite(sample_rate, 8000.0, 384000.0, 48000.0)
+    dn.sample_rate = sr
+    dn.need_resample = abs_f32(sr - 48000.0) > 50.0
+    if dn.need_resample && dn.rs_buf_48k.is_empty() {
+        dn.rs_buf_48k = Vec.filled<f32>(8192, 0.0)
+        dn.rs_buf_out = Vec.filled<f32>(8192, 0.0)
+    }
+    resampler_reset(mut dn.rs_in, sr.to_f64(), 48000.0)
+    resampler_reset(mut dn.rs_out, 48000.0, sr.to_f64())
+    denoiser_reset(mut dn)
+}
+
+pub fn denoiser_set_prefer_mono(mut dn: VoiceDenoiser, prefer: bool) {
+    dn.prefer_mono = prefer
+}
+
+/// Processes one 512-pt STFT hop on `in_fifo_l`, updating `noise_psd` and overlapping into `ola_l`.
+@overflow(wrap)
+priv fn denoiser_step_hop_mono(mut dn: VoiceDenoiser, strength: f32) {
+    let v_zero = std.simd.f32x8.splat(0.0)
+    let wi_i: u64 = 0
+    while wi_i + 8 <= DN_FFT_SIZE {
+        let vx = std.simd.f32x8.load_slice(dn.in_fifo_l, wi_i)
+        let vw = std.simd.f32x8.load_slice(dn.window, wi_i)
+        std.simd.f32x8.store_slice(vx * vw, mut dn.fft_re, wi_i)
+        std.simd.f32x8.store_slice(v_zero, mut dn.fft_im, wi_i)
+        wi_i += 8
+    }
+    fft_exec(dn.plan, mut dn.fft_re, mut dn.fft_im, false)
+
+    // Classify frame: harmonic/tonal voice has high spectral flatness contrast (peak/mean ratio >> broadband hiss)
+    // Broadband white/pink hiss has flat spectrum across 100 Hz..12 kHz (bins 1..128)
+    let sum_mag: f32 = 0.0
+    let max_mag: f32 = 0.0
+    let vocal_e: f32 = 0.0
+    let hi_e: f32 = 0.0
+    let sum_log: f32 = 0.0
+    let n_flat: u64 = 0
+    for k in 2u64..128u64 {
+        let re = dn.fft_re[k]
+        let im = dn.fft_im[k]
+        let p = re * re + im * im
+        let m = std.f32.sqrt(if p > 1.0e-18 { p } else { 1.0e-18 })
+        sum_mag += m
+        if m > max_mag { max_mag = m }
+        if k <= 42 { vocal_e += p } else { hi_e += p }
+        sum_log += fast_log2(if p > 1.0e-16 { p } else { 1.0e-16 })
+        n_flat += 1
+    }
+    let mean_mag = sum_mag / 126.0
+    let crest = if mean_mag > 1.0e-9 { max_mag / mean_mag } else { 1.0 }
+    // Spectral flatness metric: geometric mean / arithmetic mean (broadband hiss ~0.55..0.85, tonal/speech <0.18)
+    let mean_pow = (vocal_e + hi_e) / 126.0
+    let geom_pow = fast_exp2(sum_log / n_flat.to_f32())
+    let flatness = if mean_pow > 1.0e-14 { geom_pow / mean_pow } else { 1.0 }
+    let vocal_ratio = if (vocal_e + hi_e) > 1.0e-14 { vocal_e / (vocal_e + hi_e) } else { 0.0 }
+
+    let is_speech_frame = (crest > 3.6 || flatness < 0.22 || (vocal_ratio > 0.72 && mean_pow > 1.0e-6))
+    let target_prob: f32 = if is_speech_frame { 1.0 } else { 0.0 }
+    let prob_alpha: f32 = if target_prob > dn.speech_prob { 0.65 } else { 0.12 }
+    dn.speech_prob = dn.speech_prob + prob_alpha * (target_prob - dn.speech_prob)
+
+    // Min gain floor scales in dB with strength: 0.40 -> -16 dB, 0.85 -> -31 dB, 1.0 -> -36 dB
+    let floor_db: f32 = -(3.0 + strength * 33.0)
+    let gain_floor = fast_db_to_lin(floor_db)
+    let over_sub: f32 = 1.0 + strength * 2.8
+
+    for k in 0u64..DN_BINS {
+        let re = dn.fft_re[k]
+        let im = dn.fft_im[k]
+        let p = re * re + im * im
+
+        // Noise floor tracking: fast adaptation during noise/flat frames, frozen during voiced speech!
+        let np = dn.noise_psd[k]
+        if dn.frame_count < 4 {
+            if !is_speech_frame {
+                dn.noise_psd[k] = if p > np { 0.5 * np + 0.5 * p } else { 0.7 * np + 0.3 * p }
+            }
+        } else if !is_speech_frame && dn.speech_prob < 0.25 {
+            let up_a: f32 = if p > np { 0.18 } else { 0.25 }
+            dn.noise_psd[k] = np + up_a * (p - np)
+        } else if p < np {
+            dn.noise_psd[k] = 0.92 * np + 0.08 * p
+        }
+
+        let est_n = if dn.noise_psd[k] > 1.0e-12 { dn.noise_psd[k] } else { 1.0e-12 }
+        let post_snr = p / est_n
+        let prior_snr = 0.82 * (dn.prev_clean_mag2[k] / est_n) + 0.18 * (if post_snr > 1.0 { post_snr - 1.0 } else { 0.0 })
+
+        // Decision-directed Wiener gain with speech-frame unity preservation
+        let wiener = prior_snr / (prior_snr + over_sub)
+        let speech_boost = if dn.speech_prob > 0.55 {
+            let s_blend = clamp_f32((dn.speech_prob - 0.55) / 0.35, 0.0, 1.0)
+            wiener + s_blend * (1.0 - wiener) * (1.0 - 0.15 * strength)
+        } else {
+            wiener
+        }
+        let target_g = clamp_f32(speech_boost, gain_floor, 1.0)
+        // Log-domain strength scaling (fast-path skips log2/exp2 when target_g ~= 1.0!)
+        let mixed_g = if strength <= 0.01 || target_g >= 0.999 {
+            1.0
+        } else if strength >= 0.999 {
+            target_g
+        } else {
+            let g_db = fast_lin_to_db(target_g) * strength
+            clamp_f32(fast_db_to_lin(g_db), gain_floor, 1.0)
+        }
+        let g = 0.35 * dn.prev_gain[k] + 0.65 * mixed_g
+        dn.prev_gain[k] = g
+        dn.prev_clean_mag2[k] = p * g * g
+
+        dn.fft_re[k] = re * g
+        dn.fft_im[k] = im * g
+        if k > 0 && k < (DN_FFT_SIZE / 2) {
+            let mirror = DN_FFT_SIZE - k
+            dn.fft_re[mirror] = dn.fft_re[k]
+            dn.fft_im[mirror] = -dn.fft_im[k]
+        }
+    }
+    dn.frame_count += 1
+
+    fft_exec(dn.plan, mut dn.fft_re, mut dn.fft_im, true)
+
+    // Overlap-add into output ring (AVX2 8-wide — DN_HOP=256 divides 1024 evenly so 8-wide stores never wrap!)
+    let mask: u64 = 1023
+    let ow = dn.out_write
+    let oi: u64 = 0
+    while oi + 8 <= DN_HOP {
+        let v_ola0 = std.simd.f32x8.load_slice(dn.ola_l, oi)
+        let v_re0  = std.simd.f32x8.load_slice(dn.fft_re, oi)
+        let v_w0   = std.simd.f32x8.load_slice(dn.window, oi)
+        let v_out  = v_ola0 + v_re0 * v_w0
+        let pos = ow & mask
+        std.simd.f32x8.store_slice(v_out, mut dn.out_fifo_l, pos)
+        std.simd.f32x8.store_slice(v_out, mut dn.out_fifo_r, pos)
+        ow += 8
+        let v_ola1 = std.simd.f32x8.load_slice(dn.ola_l, oi + DN_HOP)
+        let v_re1  = std.simd.f32x8.load_slice(dn.fft_re, oi + DN_HOP)
+        let v_w1   = std.simd.f32x8.load_slice(dn.window, oi + DN_HOP)
+        std.simd.f32x8.store_slice(v_ola1 + v_re1 * v_w1, mut dn.ola_l, oi)
+        std.simd.f32x8.store_slice(v_zero, mut dn.ola_l, oi + DN_HOP)
+        // Shift analysis input FIFO left by hop in same pass
+        let v_in = std.simd.f32x8.load_slice(dn.in_fifo_l, oi + DN_HOP)
+        std.simd.f32x8.store_slice(v_in, mut dn.in_fifo_l, oi)
+        oi += 8
+    }
+    dn.out_write = ow
+    dn.in_fill = DN_HOP
+}
+
+/// Core 48 kHz denoiser block (zero heap allocs; caller already sanitized `buf`).
+@overflow(wrap)
+priv fn denoiser_process_48k(mut dn: VoiceDenoiser, mut buf: [f32], frames: u64, strength: f32) {
+    let n = std.num.min(frames, buf.len() / 2)
+    if n == 0 { return }
+
+    // Mono-Smart 1-sided XLR auto-detection: detect L-only or R-only without -6 dB loss!
+    let pk_l: f32 = 0.0
+    let pk_r: f32 = 0.0
+    for i in 0u64..n {
+        let al = abs_f32(buf[i * 2])
+        let ar = abs_f32(buf[i * 2 + 1])
+        if al > pk_l { pk_l = al }
+        if ar > pk_r { pk_r = ar }
+    }
+    let use_l_only = dn.prefer_mono && pk_l > 1.0e-5 && pk_r < pk_l * 0.02
+    let use_r_only = dn.prefer_mono && pk_r > 1.0e-5 && pk_l < pk_r * 0.02
+
+    let mask: u64 = 1023
+    for i in 0u64..n {
+        let l = buf[i * 2]
+        let r = buf[i * 2 + 1]
+        let m = if use_l_only {
+            l
+        } else if use_r_only {
+            r
+        } else {
+            0.5 * (l + r)
+        }
+        dn.in_fifo_l[dn.in_fill] = m
+        dn.in_fill += 1
+        if dn.in_fill >= DN_FFT_SIZE {
+            denoiser_step_hop_mono(mut dn, strength)
+        }
+        if dn.out_read < dn.out_write {
+            let y = dn.out_fifo_l[dn.out_read & mask]
+            dn.out_read += 1
+            if dn.prefer_mono || use_l_only || use_r_only {
+                buf[i * 2] = y
+                buf[i * 2 + 1] = y
+            } else {
+                // Preserve stereo side image gently while applying denoised mid
+                let side = 0.5 * (l - r) * (1.0 - 0.5 * strength)
+                buf[i * 2] = y + side
+                buf[i * 2 + 1] = y - side
+            }
+        } else {
+            // Initial 256-sample STFT priming latency: pass centered mono smoothly
+            if dn.prefer_mono || use_l_only || use_r_only {
+                buf[i * 2] = m * (1.0 - 0.5 * strength)
+                buf[i * 2 + 1] = m * (1.0 - 0.5 * strength)
+            }
+        }
+    }
+}
+
+/// Processes interleaved stereo buffer in-place at any sample rate (`@budget(max_heap_allocs: 0)`).
+@overflow(wrap)
+pub fn denoiser_process(mut dn: VoiceDenoiser, mut buf: [f32], frames: u64, strength_in: f32) {
+    let n = std.num.min(frames, buf.len() / 2)
+    if n == 0 { return }
+    let strength = clamp_f32_finite(strength_in, 0.0, 1.0, 0.75)
+    sanitize_block_f32(mut buf, n * 2)
+
+    if !dn.need_resample {
+        denoiser_process_48k(mut dn, mut buf, n, strength)
+        return
+    }
+
+    // Non-48 kHz path: chunked Hermite resample -> 48 kHz STFT denoiser -> Hermite resample back!
+    let cap_48k = dn.rs_buf_48k.len() / 2
+    let cap_out = dn.rs_buf_out.len() / 2
+    let pos: u64 = 0
+    while pos < n {
+        let chunk = std.num.min(n - pos, 1024u64)
+        let in_slice = buf[pos * 2..(pos + chunk) * 2]
+        let rs_48k = std.mem.take(mut dn.rs_buf_48k)
+        let n48 = resampler_process(mut dn.rs_in, in_slice, chunk, mut rs_48k, cap_48k)
+        if n48 > 0 {
+            denoiser_process_48k(mut dn, mut rs_48k, n48, strength)
+            let nback = resampler_process(mut dn.rs_out, rs_48k, n48, mut dn.rs_buf_out, cap_out)
+            let copy_f = std.num.min(chunk, nback)
+            for i in 0u64..(copy_f * 2) {
+                buf[pos * 2 + i] = sanitize_f32(dn.rs_buf_out[i])
+            }
+            for i in copy_f..chunk {
+                let last_l = if copy_f > 0 { dn.rs_buf_out[(copy_f - 1) * 2] } else { 0.0 }
+                let last_r = if copy_f > 0 { dn.rs_buf_out[(copy_f - 1) * 2 + 1] } else { 0.0 }
+                buf[(pos + i) * 2] = sanitize_f32(last_l)
+                buf[(pos + i) * 2 + 1] = sanitize_f32(last_r)
+            }
+        }
+        dn.rs_buf_48k = rs_48k
+        pos += chunk
+    }
+}

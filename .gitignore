@@ -1,11 +1,15 @@
-# Native C++ & Rust build artifacts
+# Native C++, Rust & Blood build artifacts
 BssAudioEngine/build/
 BssDeepFilter/target/
 BssRust/target/
+GigaBlood/dist/
+GigaBlood/.blood/
+GigaBlood/target/
+GigaBlood/runtime/
 installer/stage/
 dist/
 
-# Legacy WPF prototype (superseded by BssRust)
+# Legacy WPF prototype (superseded by GigaBlood)
 BssApp/
 
 # Compiler / IDE outputs

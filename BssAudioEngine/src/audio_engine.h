@@ -99,6 +99,7 @@ public:
     void shutdown();
 
     bool getTelemetry(BssEngineTelemetry& out);
+    bool isAudioIdleForTrim(int32_t minIdleMs) const;
     void setPerfTelemetryEnabled(bool enabled) { perfTelemetryEnabled_.store(enabled, std::memory_order_release); }
     bool pollPerfWindow(BssPerfWindowSnapshot& out);
     int32_t drainAudioSpikes(BssAudioSpikeEvent* out, int32_t maxCount);
@@ -215,7 +216,12 @@ private:
     void processAudioBlock(size_t frames, BlockTiming* timingOut = nullptr);
 
     int32_t sampleRate_ = 48000;
-    int32_t bufferFrames_ = 480;
+    int32_t bufferFrames_ = 96;
+    float meterAttack_ = 0.45f;
+    float meterDecay_ = 0.968f;
+    int32_t tailBlocksVst_ = 750;
+    int32_t tailBlocksDsp_ = 150;
+    std::atomic<uint64_t> lastAudioActiveMs_{0};
 
     std::atomic<bool> running_{false};
     std::atomic<bool> stopRequested_{false};
@@ -268,9 +274,12 @@ private:
     std::thread mixerThread_;
     std::thread discoveryThread_;
 
-    // Telemetry
+    // Lock-free telemetry atomics (ZERO stateMutex_ lock on getTelemetry()!)
     std::atomic<float> cpuLoadPercent_{0.0f};
     std::atomic<uint64_t> totalBlocks_{0};
+    std::atomic<int32_t> cachedActiveCaptures_{0};
+    std::atomic<int32_t> cachedActiveRenders_{0};
+    std::atomic<uint32_t> cachedTotalXruns_{0};
 
     // Machine-local Lock-Free Performance Flight Recorder (zero overhead when disabled!)
     std::atomic<bool> perfTelemetryEnabled_{false};

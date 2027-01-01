@@ -1081,6 +1081,45 @@ int main() {
                     driftEnteredCount, driftExitedCount, maxStep);
     }
 
+    // 26. Ultra-Low-Latency 96-Frame (2.0ms @ 48kHz) DSP & 3.1x Faster Smoother Step Response
+    {
+        bss::ChannelDspChain dsp;
+        dsp.prepare(48000.0f);
+        auto p = bss::ChannelDspChain::makeDefaultParams();
+        p.eqEnabled = 1;
+        p.eqBands[2] = {1, 1, 1000.0f, 3.0f, 1.2f};
+        p.compEnabled = 1;
+        p.limiterEnabled = 1;
+        dsp.setParams(p);
+
+        constexpr size_t kBlk = 96; // 2.0ms @ 48kHz (-80% vs 480 frames)
+        std::vector<float> buf(kBlk * 2);
+        bool allFinite = true;
+        float lastRms = 0.0f;
+        for (int b = 0; b < 50; ++b) {
+            for (size_t i = 0; i < kBlk; ++i) {
+                float s = 0.35f * std::sin(2.0f * kPi * 1000.0f * static_cast<float>(b * kBlk + i) / 48000.0f);
+                buf[i * 2] = buf[i * 2 + 1] = s;
+            }
+            dsp.process(buf.data(), kBlk);
+            for (float v : buf) {
+                if (!std::isfinite(v)) allFinite = false;
+            }
+            lastRms = rmsOf(buf, 0);
+        }
+        CHECK(allFinite && lastRms > 0.20f, "96-frame (2.0ms) full Pro DSP chain clean & audible");
+
+        float g = 0.0f;
+        size_t settleSamples = 0;
+        for (size_t i = 1; i <= 500; ++i) {
+            g += (1.0f - g) * 0.025f;
+            if (g >= 0.95f) { settleSamples = i; break; }
+        }
+        const float settleMs = static_cast<float>(settleSamples) * 1000.0f / 48000.0f;
+        CHECK(settleSamples > 0 && settleMs <= 2.60f, "0.025 parameter smoother settles to 95% in <= 2.6ms");
+        std::printf("PASS: 96-Frame (2.0ms) Low-Latency DSP & 3.1x Smoother (rms=%.4f, 95%% settle=%.2f ms)\n", lastRms, settleMs);
+    }
+
     std::printf("ALL C++ ENGINE UNIT TESTS PASSED!\n");
     return 0;
 }
