@@ -4,22 +4,22 @@
 
   <Package Name="Bettter Sound System"
            Manufacturer="Bettter Sound System"
-           Version="3.5.0.0"
+           Version="4.0.3.0"
            UpgradeCode="6F4E8C21-9A3B-4D12-B7E6-20A19F8E5C31"
            Scope="perMachine"
            InstallerVersion="500"
            Compressed="yes">
 
-    <SummaryInformation Description="Bettter Sound System (GIGA-BLOOD) — Native Blood + C++20 AVX2 Audio Mixer"
+    <SummaryInformation Description="Bettter Sound System (GIGA-BLOOD v4.0.3) — 100% Pure-Blood AVX2 Zero-DLL Audio Mixer"
                         Manufacturer="Bettter Sound System" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <!-- Product Icon for Add/Remove Programs & Shortcuts -->
-    <Icon Id="BssAppIcon.ico" SourceFile="..\assets\app.ico" />
+    <Icon Id="BssAppIcon.ico" SourceFile="..\GigaBlood\assets\giga.ico" />
     <Property Id="ARPPRODUCTICON" Value="BssAppIcon.ico" />
-    <Property Id="ARPCOMMENTS" Value="Ultra-Low-Latency Native Blood + C++20 AVX2 Audio Mixer with Unlimited Virtual Outputs" />
+    <Property Id="ARPCOMMENTS" Value="Ultra-Low-Latency 100% Pure-Blood AVX2 Audio Mixer with Unlimited Virtual Outputs &amp; Zero Engine DLLs" />
 
     <!-- Wizard UI with custom license & Launch-on-Exit checkbox -->
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
@@ -67,7 +67,7 @@
 
     <StandardDirectory Id="DesktopFolder" />
 
-    <!-- Core Application Binaries & Runtime -->
+    <!-- Core Application Binaries & Runtime (100% Pure-Blood v4.0.3: zero external engine DLLs!) -->
     <ComponentGroup Id="CoreAppComponents" Directory="INSTALLFOLDER">
       <Component Id="GigaDaemonCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A11">
         <File Id="GigaDaemonExe" Source="stage\Giga.exe" KeyPath="yes" />
@@ -75,26 +75,14 @@
       <Component Id="GigaUiCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A01">
         <File Id="GigaUiExe" Source="stage\GigaUI.exe" KeyPath="yes" />
       </Component>
-      <Component Id="AudioEngineDllCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A02">
-        <File Id="BssAudioEngineDll" Source="stage\BssAudioEngine.dll" KeyPath="yes" />
-      </Component>
-      <Component Id="DeepFilterDllCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A10">
-        <File Id="BssDeepFilterDll" Source="stage\bss_deepfilter.dll" KeyPath="yes" />
-      </Component>
-      <Component Id="VstScannerExeCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A03">
-        <File Id="BssVstScannerExe" Source="stage\BssVstScanner.exe" KeyPath="yes" />
-      </Component>
       <Component Id="AppIconFileCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A04">
         <File Id="AppIconFile" Source="stage\giga.ico" KeyPath="yes" />
         <File Id="LegacyIconFile" Source="stage\app.ico" />
       </Component>
       <!-- App-local VC++ CRT Runtime (zero VCRedist prerequisite on users' PCs) -->
       <Component Id="CrtRuntimeCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A05">
-        <File Id="Msvcp140Dll" Source="stage\msvcp140.dll" KeyPath="yes" />
-        <File Id="Msvcp140_1Dll" Source="stage\msvcp140_1.dll" />
-        <File Id="Vcruntime140Dll" Source="stage\vcruntime140.dll" />
+        <File Id="Vcruntime140Dll" Source="stage\vcruntime140.dll" KeyPath="yes" />
         <File Id="Vcruntime140_1Dll" Source="stage\vcruntime140_1.dll" />
-        <File Id="Concrt140Dll" Source="stage\concrt140.dll" />
       </Component>
       <!-- USB/IP CLI & DLLs for Unlimited Virtual Microphones -->
       <Component Id="UsbipCliCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A06">

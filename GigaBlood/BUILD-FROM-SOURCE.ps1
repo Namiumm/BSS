@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Builds GIGA-BLOOD v3.5 from Blood source with native CPU AVX2/FMA + LTO Full,
-    runs check/lint/test, and embeds the dripping-blood Gigachad PE icon.
+    Builds GIGA-BLOOD v4.0.3 (100% Pure-Blood, zero engine DLLs) with AVX2/FMA + LTO Full,
+    runs check/lint/test (52 tests), embeds the dripping-blood Gigachad PE icon, and patches GUI subsystem.
 #>
 param(
     [string]$TargetCpu = "x86-64-v3"
@@ -32,4 +32,4 @@ if ($LASTEXITCODE -ne 0) { throw "blood build apps/gigaui failed" }
 .\embed-icon.ps1 -ExePath "$PWD\dist\Giga.exe" -IcoPath "$PWD\assets\giga.ico"
 .\embed-icon.ps1 -ExePath "$PWD\dist\GigaUI.exe" -IcoPath "$PWD\assets\giga.ico"
 
-Write-Host "Built & icon-embedded GIGA-BLOOD v3.5 in .\dist (CPU=$TargetCpu)" -ForegroundColor Green
+Write-Host "Built & icon-embedded GIGA-BLOOD v4.0.3 in .\dist (CPU=$TargetCpu)" -ForegroundColor Green
