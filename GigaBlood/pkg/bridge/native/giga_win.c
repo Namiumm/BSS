@@ -2174,3 +2174,32 @@ int32_t giga_win_pick_audio_file(uint8_t *out, uint64_t cap) {
     FreeLibrary(mod);
     return n;
 }
+
+int32_t giga_win_pick_exe_file(uint8_t *out, uint64_t cap) {
+    if (!out || cap < 16) return 0;
+    HMODULE mod = LoadLibraryW(L"comdlg32.dll");
+    if (!mod) return 0;
+    PFN_GetOpenFileNameW pfn = (PFN_GetOpenFileNameW)GetProcAddress(mod, "GetOpenFileNameW");
+    if (!pfn) { FreeLibrary(mod); return 0; }
+
+    wchar_t file_buf[1024];
+    memset(file_buf, 0, sizeof(file_buf));
+    GigaOFNW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = (DWORD)sizeof(ofn);
+    ofn.hwndOwner = GetActiveWindow();
+    ofn.lpstrFilter = L"Applications (*.exe)\0*.exe\0All Files (*.*)\0*.*\0";
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = 1024;
+    ofn.lpstrTitle = L"Select Game or Application (.exe)";
+    ofn.Flags = 0x00001000 /*OFN_FILEMUSTEXIST*/ | 0x00000800 /*OFN_PATHMUSTEXIST*/ | 0x00000008 /*OFN_NOCHANGEDIR*/;
+
+    int32_t n = 0;
+    if (pfn(&ofn) && file_buf[0] != 0) {
+        int needed = WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, (char *)out, (int)cap, NULL, NULL);
+        if (needed > 1) n = needed - 1;
+    }
+    FreeLibrary(mod);
+    return n;
+}

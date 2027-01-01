@@ -18,7 +18,6 @@ pub enum Tab {
     Settings
 }
 
-@derive(Copy, Eq)
 pub enum Msg {
     SelectTab { tab: Tab }
     ToggleSidebar
@@ -30,6 +29,12 @@ pub enum Msg {
     CloseFxDrawer
     CreateChannel
     DeleteChannel { id: i32 }
+    EditAppInput { change: ui.FieldChange }
+    AddChannelApp { id: i32 }
+    AddSessionApp { id: i32, idx: u64 }
+    BrowseChannelExe { id: i32 }
+    RemoveChannelApp { id: i32, idx: u64 }
+    RefreshSessions
     CreateMix
     DeleteMix { id: i32 }
     ToggleChannelMute { id: i32 }
@@ -159,7 +164,11 @@ pub struct AppState {
     pub disp_mix_vu: [f32; 16] = [0.0; 16]
     pub sidebar_cpu_pct: f32 = 0.0
     pub cpu_ui_tick: u64 = 0u64
+    pub app_input: ui.TextField = ui.TextField {}
+    pub app_notice: str = ""
 }
+
+priv const MAX_APPS_PER_CHANNEL: u64 = 120u64
 
 priv const POLL_VU: u8 = 1u8
 priv const POLL_UI: u8 = 2u8
@@ -427,11 +436,119 @@ priv fn eq_type_label(t: i32) -> str {
     }
 }
 
+/// Normalize a user-entered process name or full .exe path into a clean executable filename.
+priv fn normalize_exe_token(raw: str) -> str {
+    let b = std.bytes.of_str(raw)
+    let lo: u64 = 0
+    let hi: u64 = b.len()
+    while lo < hi && (b[lo] == 32u8 || b[lo] == 9u8 || b[lo] == 13u8 || b[lo] == 10u8 || b[lo] == 34u8 || b[lo] == 39u8) {
+        lo += 1
+    }
+    while hi > lo && (b[hi - 1] == 32u8 || b[hi - 1] == 9u8 || b[hi - 1] == 13u8 || b[hi - 1] == 10u8 || b[hi - 1] == 34u8 || b[hi - 1] == 39u8) {
+        hi -= 1
+    }
+    if lo >= hi { return "" }
+    let base_start = lo
+    for k in lo..hi {
+        if b[k] == 92u8 || b[k] == 47u8 {
+            base_start = k + 1
+        }
+    }
+    if base_start >= hi { return "" }
+    let name_opt: Option<str> = try std.text.from_utf8_slice(b[base_start..hi])
+    let name = name_opt ?? ""
+    if name.is_empty() { return "" }
+    let nb = std.bytes.of_str(name)
+    let nlen = nb.len()
+    let has_exe = nlen >= 4
+        && nb[nlen - 4] == 46u8
+        && (nb[nlen - 3] == 101u8 || nb[nlen - 3] == 69u8)
+        && (nb[nlen - 2] == 120u8 || nb[nlen - 2] == 88u8)
+        && (nb[nlen - 1] == 101u8 || nb[nlen - 1] == 69u8)
+    if has_exe { name } else { "${name}.exe" }
+}
+
+priv fn channel_has_proc(procs: Vec<str>, target: str) -> bool {
+    for i in 0u64..procs.len() {
+        if std.text.eq_ignore_ascii_case(procs[i], target) {
+            return true
+        }
+    }
+    false
+}
+
+/// Parse single or comma/semicolon-separated game/app names or paths and add them to a channel.
+pub fn add_apps_to_channel(mut s: AppState, ch_id: i32, raw_input: str) -> u64 {
+    let .Some(ci) = find_channel_by_id(s.cfg, ch_id) else { return 0u64 }
+    let b = std.bytes.of_str(raw_input)
+    let n = b.len()
+    let start: u64 = 0
+    let added: u64 = 0
+    let last_added = ""
+    let dup_count: u64 = 0
+    let hit_cap = false
+
+    let ch = s.cfg.channels[ci].clone()
+    while start <= n {
+        let end = start
+        while end < n && b[end] != 44u8 && b[end] != 59u8 && b[end] != 10u8 && b[end] != 13u8 {
+            end += 1
+        }
+        if end > start {
+            let tok_opt: Option<str> = try std.text.from_utf8_slice(b[start..end])
+            let exe = normalize_exe_token(tok_opt ?? "")
+            if !exe.is_empty() {
+                if channel_has_proc(ch.process_names, exe) {
+                    dup_count += 1
+                } else if ch.process_names.len() >= MAX_APPS_PER_CHANNEL {
+                    hit_cap = true
+                } else {
+                    ch.process_names.push(exe.clone())
+                    last_added = exe
+                    added += 1
+                }
+            }
+        }
+        start = end + 1
+    }
+
+    if added > 0 {
+        s.cfg.channels[ci] = ch
+        s.dirty = true
+        s.app_notice = if added == 1u64 { "Added $last_added" } else { "Added $added apps" }
+    } else if hit_cap {
+        s.app_notice = "Limit reached (120 apps max)"
+    } else if dup_count > 0 {
+        s.app_notice = "Already in ${ch.name}"
+    } else {
+        s.app_notice = "Type an app or .exe name first"
+    }
+    added
+}
+
+pub fn remove_app_from_channel(mut s: AppState, ch_id: i32, proc_idx: u64) -> bool {
+    let .Some(ci) = find_channel_by_id(s.cfg, ch_id) else { return false }
+    let ch = s.cfg.channels[ci].clone()
+    if proc_idx >= ch.process_names.len() { return false }
+    let removed_name = ch.process_names[proc_idx].clone()
+    let kept: Vec<str> = []
+    for i in 0u64..ch.process_names.len() {
+        if i != proc_idx {
+            kept.push(ch.process_names[i].clone())
+        }
+    }
+    ch.process_names = kept
+    s.cfg.channels[ci] = ch
+    s.dirty = true
+    s.app_notice = "Removed $removed_name"
+    true
+}
+
 // =========================================================================
 // Pure State Reducer (100% headlessly testable!)
 // =========================================================================
 
-pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
+pub fn apply_msg_pure(mut s: AppState, move msg: Msg) {
     s.ui_rev = s.ui_rev.wrapping_add(1u64)
     s.idle_ticks = 0u64
     match msg {
@@ -463,10 +580,34 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
             if s.inspector_open && s.selected_channel_id == id {
                 s.inspector_open = false
             } else {
+                if s.selected_channel_id != id {
+                    s.app_input.set("")
+                    s.app_notice = ""
+                }
                 s.selected_channel_id = id
                 s.inspector_open = true
                 s.fx_drawer_open = false
             }
+        }
+        Msg.EditAppInput { change } => {
+            let _ = s.app_input.apply_change(change)
+            s.app_notice = ""
+        }
+        Msg.AddChannelApp { id } => {
+            let txt = s.app_input.value.clone()
+            let added = add_apps_to_channel(mut s, id, txt)
+            if added > 0 {
+                s.app_input.set("")
+            }
+        }
+        Msg.AddSessionApp { id, idx } => {
+            if idx < s.sessions.len() {
+                let pname = s.sessions[idx].process_name.clone()
+                let _ = add_apps_to_channel(mut s, id, pname)
+            }
+        }
+        Msg.RemoveChannelApp { id, idx } => {
+            let _ = remove_app_from_channel(mut s, id, idx)
         }
         Msg.CloseFxDrawer => {
             s.fx_drawer_open = false
@@ -1199,9 +1340,9 @@ priv fn giga_btn_style(mut v: ui.View<Msg>, tone: GigaBtnTone) -> ui.StyleId {
     })
 }
 
-priv fn giga_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone, msg: Msg) {
+priv fn giga_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone, move msg: Msg) {
     let st = giga_btn_style(mut v, tone)
-    v.button_styled(key, label, st, msg)
+    v.button_styled(key, label, st, move msg)
 }
 
 priv fn giga_badge(mut v: ui.View<Msg>, key: str, label: str, accent: bool) {
@@ -1260,9 +1401,7 @@ priv fn giga_meter_slider(
     let thumb_x = travel * ratio
 
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: box_h } }) { mut v =>
-        let inc_msg = on_change(ui.kit.slider_step_by(value, 1, spec))
-        let dec_msg = on_change(ui.kit.slider_step_by(value, -1, spec))
-        v.button_box("a", "", .Fill, .Fill, action_st, inc_msg)
+        v.button_box("a", "", .Fill, .Fill, action_st, on_change(ui.kit.slider_step_by(value, 1, spec)))
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
             if ev.kind is .Cancel { return .None }
             let span = ev.rect.w - thumb_sz
@@ -1270,8 +1409,8 @@ priv fn giga_meter_slider(
             let next = ui.kit.slider_from_ratio(r, spec)
             if next == value { .None } else { .Some(on_change(next)) }
         })
-        v.on_key(.Right, ui.Mods {}, inc_msg)
-        v.on_key(.Left, ui.Mods {}, dec_msg)
+        v.on_key(.Right, ui.Mods {}, on_change(ui.kit.slider_step_by(value, 1, spec)))
+        v.on_key(.Left, ui.Mods {}, on_change(ui.kit.slider_step_by(value, -1, spec)))
 
         v.row("tr", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(thumb_r * 0.5, 0.0) }) { mut v =>
             v.decorative()
@@ -1490,9 +1629,7 @@ priv fn giga_param_slider(
         v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 } }) { mut v =>
             let action_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
             let focus_owner = v.scope_id().child("action")
-            let inc_msg = on_change(ui.kit.slider_step_by(value, 1, spec))
-            let dec_msg = on_change(ui.kit.slider_step_by(value, -1, spec))
-            v.button_box("action", "", .Fill, .Fill, action_st, inc_msg)
+            v.button_box("action", "", .Fill, .Fill, action_st, on_change(ui.kit.slider_step_by(value, 1, spec)))
             v.describe_label(label)
             v.describe_u64(0u8, pct)
             v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
@@ -1502,8 +1639,8 @@ priv fn giga_param_slider(
                 let next = ui.kit.slider_from_ratio(r, spec)
                 if next == value { .None } else { .Some(on_change(next)) }
             })
-            v.on_key(.Right, ui.Mods {}, inc_msg)
-            v.on_key(.Left, ui.Mods {}, dec_msg)
+            v.on_key(.Right, ui.Mods {}, on_change(ui.kit.slider_step_by(value, 1, spec)))
+            v.on_key(.Left, ui.Mods {}, on_change(ui.kit.slider_step_by(value, -1, spec)))
 
             let tr_st = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(0x313134u32, 1.0)), clip_children: true })
             let fl_st = v.style(ui.Style {
@@ -1559,9 +1696,7 @@ priv fn giga_eq_v_fader(
     v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: height } }) { mut v =>
         let action_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         let focus_owner = v.scope_id().child("action")
-        let inc_msg = on_change(ui.kit.slider_step_by(value, 1, spec))
-        let dec_msg = on_change(ui.kit.slider_step_by(value, -1, spec))
-        v.button_box("action", "", .Fill, .Fill, action_st, inc_msg)
+        v.button_box("action", "", .Fill, .Fill, action_st, on_change(ui.kit.slider_step_by(value, 1, spec)))
         v.describe_label(label)
         v.describe_u64(0u8, pct)
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
@@ -1571,8 +1706,8 @@ priv fn giga_eq_v_fader(
             let next = ui.kit.slider_from_ratio(r, spec)
             if next == value { .None } else { .Some(on_change(next)) }
         })
-        v.on_key(.Up, ui.Mods {}, inc_msg)
-        v.on_key(.Down, ui.Mods {}, dec_msg)
+        v.on_key(.Up, ui.Mods {}, on_change(ui.kit.slider_step_by(value, 1, spec)))
+        v.on_key(.Down, ui.Mods {}, on_change(ui.kit.slider_step_by(value, -1, spec)))
 
         v.stack("visual", ui.Box.fill()) { mut v =>
             v.decorative()
@@ -1598,10 +1733,10 @@ priv fn giga_eq_v_fader(
 }
 
 /// Exact original Giga Mute Speaker Button (`theme.rs:mute_button`), zero wrapper row + lean GPU primitives.
-priv fn draw_mute_btn(mut v: ui.View<Msg>, key: str, muted: bool, sz: f32, btn_st: ui.StyleId, msg: Msg) {
+priv fn draw_mute_btn(mut v: ui.View<Msg>, key: str, muted: bool, sz: f32, btn_st: ui.StyleId, move msg: Msg) {
     let ox = (sz - 18.0) * 0.5
     v.stack(key, ui.Box { w: .Fixed { pt: sz }, h: .Fixed { pt: sz } }) { mut v =>
-        v.button_box("a", "", .Fill, .Fill, btn_st, msg)
+        v.button_box("a", "", .Fill, .Fill, btn_st, move msg)
         v.canvas_static("s", ui.Size.new(sz, sz)) { mut c =>
             let ink = if muted { col_red() } else { col_text_secondary() }
             let st = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
@@ -1622,10 +1757,10 @@ priv fn draw_mute_btn(mut v: ui.View<Msg>, key: str, muted: bool, sz: f32, btn_s
 }
 
 /// Exact original Giga FX Waveform Button (`theme.rs:fx_waveform_button`), zero wrapper row.
-priv fn draw_fx_wave_btn(mut v: ui.View<Msg>, key: str, fx_on: bool, sz: f32, btn_st: ui.StyleId, msg: Msg) {
+priv fn draw_fx_wave_btn(mut v: ui.View<Msg>, key: str, fx_on: bool, sz: f32, btn_st: ui.StyleId, move msg: Msg) {
     let ox = (sz - 18.0) * 0.5
     v.stack(key, ui.Box { w: .Fixed { pt: sz }, h: .Fixed { pt: sz } }) { mut v =>
-        v.button_box("a", "", .Fill, .Fill, btn_st, msg)
+        v.button_box("a", "", .Fill, .Fill, btn_st, move msg)
         v.canvas_static("f", ui.Size.new(sz, sz)) { mut c =>
             let ink = if fx_on { col_green_fx() } else { col_text_muted() }
             let st = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
@@ -1795,7 +1930,7 @@ priv fn draw_cat_glyph(mut v: ui.View<Msg>, key: str, icon_kind: str, fallback_i
 }
 
 /// Exact 1:1 translation of original Giga's 24x24 `trash.svg` delete button.
-priv fn draw_trash_btn(mut v: ui.View<Msg>, key: str, sz: f32, msg: Msg) {
+priv fn draw_trash_btn(mut v: ui.View<Msg>, key: str, sz: f32, move msg: Msg) {
     let btn_st = v.style(ui.Style {
         bg: .Some(ui.Color.clear()),
         radius: 6.0,
@@ -1805,7 +1940,7 @@ priv fn draw_trash_btn(mut v: ui.View<Msg>, key: str, sz: f32, msg: Msg) {
         border: .Some(ui.Color.clear()),
     })
     v.stack(key, ui.Box { w: .Fixed { pt: sz }, h: .Fixed { pt: sz } }) { mut v =>
-        v.button_box("act", "", .Fill, .Fill, btn_st, msg)
+        v.button_box("act", "", .Fill, .Fill, btn_st, move msg)
         v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             v.canvas_static("tr_c", ui.Size.new(15.0, 15.0)) { mut c =>
@@ -2434,7 +2569,7 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
     }
 }
 
-/// Slide-out Channel Inspector Drawer (matches original Giga: click channel icon/name to inspect or delete!)
+/// Slide-out Channel Inspector Drawer: inspect channel, manually add/browse/remove routed apps & games!
 priv fn draw_channel_inspector(s: AppState, mut v: ui.View<Msg>) {
     let idx_opt = find_channel_by_id(s.cfg, s.selected_channel_id)
     let .Some(idx) = idx_opt else { return }
@@ -2449,6 +2584,8 @@ priv fn draw_channel_inspector(s: AppState, mut v: ui.View<Msg>) {
     let sec_st = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.sized(10.5, ui.FACE_BOLD)))
     let val_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(12.5, ui.FACE_MEDIUM)))
     let muted_st = v.style(ui.Style.plain().with_color(col_text_secondary()).with_font(ui.Font.sized(12.0, ui.FACE_REGULAR)))
+    let note_st = v.style(ui.Style.plain().with_color(col_teal()).with_font(ui.Font.sized(11.0, ui.FACE_MEDIUM)))
+    let app_txt_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(12.0, ui.FACE_REGULAR)))
     let drawer_st = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(0x1C1C1Cu32, 1.0)),
         border: .Some(col_border_subtle()),
@@ -2457,8 +2594,36 @@ priv fn draw_channel_inspector(s: AppState, mut v: ui.View<Msg>) {
         pad: ui.Insets.all(14.0),
     })
     let badge_st = v.style(ui.Style { bg: .Some(ch_col), radius: 9.0 })
+    let input_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x141416u32, 1.0)),
+        border: .Some(col_border_subtle()),
+        border_w: 1.0,
+        radius: 7.0,
+        pad: ui.Insets.xy(9.0, 6.0),
+        color: .Some(col_text_primary()),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    let app_row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1A1A1Du32, 1.0)),
+        border: .Some(col_border_subtle()),
+        border_w: 1.0,
+        radius: 6.0,
+        pad: ui.Insets.xy(8.0, 4.0),
+    })
+    let rm_btn_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        border: .Some(ui.Color.clear()),
+        border_w: 1.0,
+        radius: 5.0,
+        pad: ui.Insets.xy(6.0, 1.0),
+        color: .Some(col_text_muted()),
+        font: ui.Font.sized(11.5, ui.FACE_BOLD),
+        hover_bg: .Some(ui.Color.from_rgb(0x472124u32, 1.0)),
+        hover_border: .Some(ui.Color.from_rgb(0x9E3B41u32, 1.0)),
+        hover_color: .Some(col_red()),
+    })
 
-    v.col("ch_inspector", ui.Box { w: .Fixed { pt: 368.0 }, h: .Fill, gap: 12.0, style: drawer_st }) { mut v =>
+    v.col("ch_inspector", ui.Box { w: .Fixed { pt: 368.0 }, h: .Fill, gap: 10.0, style: drawer_st }) { mut v =>
         v.row("insp_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
             v.row("insp_hl", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
                 v.col("insp_ico", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: badge_st }) { mut v =>
@@ -2472,43 +2637,107 @@ priv fn draw_channel_inspector(s: AppState, mut v: ui.View<Msg>) {
             giga_btn(mut v, "insp_cls", "X", .Ghost, .CloseFxDrawer)
         }
 
-        giga_card(mut v, "insp_info", false) { mut v =>
-            v.text("insp_s_lbl", "CHANNEL OVERVIEW", sec_st)
-            v.row("insp_r1", ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
-                v.text("k1", "Master Gain", muted_st)
-                v.text("v1", "${pct_int(ch.master_volume)}%", val_st)
-            }
-            v.row("insp_r2", ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
-                v.text("k2", "Mute State", muted_st)
-                v.text("v2", if ch.muted { "Muted" } else { "Active" }, val_st)
-            }
-            v.row("insp_r3", ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
-                v.text("k3", "DSP Audio Effects", muted_st)
-                giga_badge(mut v, "v3", if fx_on { "ACTIVE" } else { "BYPASSED" }, fx_on)
-            }
-        }
-
-        giga_card(mut v, "insp_apps", false) { mut v =>
-            v.text("insp_a_lbl", "ROUTED APPS (${ch.process_names.len()})", sec_st)
-            if ch.process_names.is_empty() {
-                v.text("insp_a_none", "Captures all audio matching $src_lbl.", muted_st)
-            } else {
-                for pi in 0u64..ch.process_names.len() {
-                    v.text("insp_app_$pi", "• ${ch.process_names[pi]}", muted_st)
+        v.col("insp_body", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            giga_card(mut v, "insp_info", false) { mut v =>
+                v.text("insp_s_lbl", "CHANNEL OVERVIEW", sec_st)
+                v.row("insp_r1", ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
+                    v.text("k1", "Master Gain", muted_st)
+                    v.text("v1", "${pct_int(ch.master_volume)}%", val_st)
+                }
+                v.row("insp_r2", ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
+                    v.text("k2", "Mute State", muted_st)
+                    v.text("v2", if ch.muted { "Muted" } else { "Active" }, val_st)
+                }
+                v.row("insp_r3", ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
+                    v.text("k3", "DSP Audio Effects", muted_st)
+                    giga_badge(mut v, "v3", if fx_on { "ACTIVE" } else { "BYPASSED" }, fx_on)
                 }
             }
-        }
 
-        v.row("insp_acts", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-            giga_btn(mut v, "insp_mute", if ch.muted { "Unmute" } else { "Mute" }, .Card, .ToggleChannelMute { id: cid })
-            giga_btn(mut v, "insp_fx", "Audio Effects", .Teal, .ToggleFxDrawer { id: cid })
-        }
+            if ch.source_type == 0 {
+                giga_card(mut v, "insp_add_card", true) { mut v =>
+                    v.text("insp_add_lbl", "ADD GAME OR APP TO ${cname}", sec_st)
+                    v.row("insp_add_row", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                        v.text_field(
+                            "insp_app_in",
+                            "Type app.exe (e.g. game.exe)",
+                            s.app_input,
+                            .{ w: .Fill, h: .Fixed { pt: 32.0 }, style: input_st },
+                            |move c| Msg.EditAppInput { change: move c },
+                        )
+                        v.on_key(.Enter, ui.Mods {}, Msg.AddChannelApp { id: cid })
+                        giga_btn(mut v, "insp_add_go", "+ Add", .Teal, .AddChannelApp { id: cid })
+                    }
+                    v.row("insp_pick_row", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                        giga_btn(mut v, "insp_br_exe", "Browse .exe...", .Card, .BrowseChannelExe { id: cid })
+                        giga_btn(mut v, "insp_scan", "Scan Running", .Ghost, .RefreshSessions)
+                    }
+                    if !s.app_notice.is_empty() {
+                        v.text("insp_note", s.app_notice, note_st)
+                    }
 
-        if s.cfg.channels.len() > 1 {
-            giga_card(mut v, "insp_danger", false) { mut v =>
-                v.text("insp_d_lbl", "REMOVE BLOCK", sec_st)
-                v.text("insp_d_hint", "Deletes this channel and removes all its matrix routes.", muted_st)
-                giga_btn(mut v, "insp_del", "Delete Channel", .Danger, .DeleteChannel { id: cid })
+                    // 1-click quick-add from live running Windows audio apps not yet in this category
+                    let shown_sess: u64 = 0
+                    let seen_names: Vec<str> = []
+                    for si in 0u64..s.sessions.len() {
+                        let pn = normalize_exe_token(s.sessions[si].process_name)
+                        if pn.is_empty() || channel_has_proc(ch.process_names, pn) || channel_has_proc(seen_names, pn) {
+                            continue
+                        }
+                        if shown_sess == 0u64 {
+                            v.text("insp_run_lbl", "RUNNING AUDIO APPS (1-CLICK ADD)", sec_st)
+                        }
+                        seen_names.push(pn.clone())
+                        sb_mini_btn(mut v, "insp_s_$si", "+ ${flow_shorten(pn, 32u64)}", .Ghost, .AddSessionApp { id: cid, idx: si })
+                        shown_sess += 1
+                        if shown_sess >= 10u64 { break }
+                    }
+                }
+            }
+
+            giga_card(mut v, "insp_apps", false) { mut v =>
+                if ch.source_type == 0 {
+                    v.text("insp_a_lbl", "ROUTED APPS (${ch.process_names.len()} / ${MAX_APPS_PER_CHANNEL})", sec_st)
+                    if ch.process_names.is_empty() {
+                        v.text("insp_a_none", "No apps assigned yet. Type a game/app .exe above or click Browse .exe.", muted_st)
+                    } else if ch.process_names.len() > 6u64 {
+                        v.scroll("insp_app_list", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 }, gap: 4.0 }) { mut v =>
+                            for pi in 0u64..ch.process_names.len() {
+                                v.row("insp_app_$pi", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 6.0, style: app_row_st }) { mut v =>
+                                    v.text("nm", flow_shorten(ch.process_names[pi], 30u64), app_txt_st)
+                                    v.button_styled("rm", "x", rm_btn_st, .RemoveChannelApp { id: cid, idx: pi })
+                                }
+                            }
+                        }
+                    } else {
+                        for pi in 0u64..ch.process_names.len() {
+                            v.row("insp_app_$pi", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 6.0, style: app_row_st }) { mut v =>
+                                v.text("nm", flow_shorten(ch.process_names[pi], 30u64), app_txt_st)
+                                v.button_styled("rm", "x", rm_btn_st, .RemoveChannelApp { id: cid, idx: pi })
+                            }
+                        }
+                    }
+                } else {
+                    v.text("insp_a_lbl", "AUDIO SOURCE", sec_st)
+                    if ch.source_type == 4 {
+                        v.text("insp_a_none", "Captures all uncategorized Windows audio automatically. To route specific games/apps, assign them in Game, Browser, Discord, Music, or a custom channel.", muted_st)
+                    } else {
+                        v.text("insp_a_none", "Captures all audio matching $src_lbl.", muted_st)
+                    }
+                }
+            }
+
+            v.row("insp_acts", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                giga_btn(mut v, "insp_mute", if ch.muted { "Unmute" } else { "Mute" }, .Card, .ToggleChannelMute { id: cid })
+                giga_btn(mut v, "insp_fx", "Audio Effects", .Teal, .ToggleFxDrawer { id: cid })
+            }
+
+            if s.cfg.channels.len() > 1 {
+                giga_card(mut v, "insp_danger", false) { mut v =>
+                    v.text("insp_d_lbl", "REMOVE BLOCK", sec_st)
+                    v.text("insp_d_hint", "Deletes this channel and removes all its matrix routes.", muted_st)
+                    giga_btn(mut v, "insp_del", "Delete Channel", .Danger, .DeleteChannel { id: cid })
+                }
             }
         }
     }
@@ -2915,7 +3144,7 @@ priv fn flow_card_btn(
     level: f32,
     title_st: ui.StyleId,
     sub_st: ui.StyleId,
-    msg: Msg,
+    move msg: Msg,
 ) {
     let bg = if selected { col_elevated() } else { col_card() }
     let bd = if selected { accent } else { col_border_subtle() }
@@ -2935,7 +3164,7 @@ priv fn flow_card_btn(
     })
 
     v.stack(key, ui.Box { w: .Fixed { pt: col_w }, h: .Fixed { pt: card_h } }) { mut v =>
-        v.button_box("act", "", .Fill, .Fill, card_st, msg)
+        v.button_box("act", "", .Fill, .Fill, card_st, move msg)
         v.row("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: 6.0, right: 10.0, bottom: 6.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
             v.decorative()
             v.row("l", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
@@ -4152,7 +4381,7 @@ pub fn draw_pad_popout_window(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn sb_mini_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone, msg: Msg) {
+priv fn sb_mini_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone, move msg: Msg) {
     let base = match tone {
         GigaBtnTone.Teal => ui.Style.plain()
             .with_bg(col_teal())
@@ -4193,7 +4422,7 @@ priv fn sb_mini_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone
         }),
         ..base
     })
-    v.button_styled(key, label, st, msg)
+    v.button_styled(key, label, st, move msg)
 }
 
 /// Scalable Modular Soundboard View:
@@ -5122,6 +5351,15 @@ priv fn encode_bin_pad_frame(op: u8, pad_id: i32) -> [u8; 5] {
     b
 }
 
+priv fn refresh_live_sessions(mut s: AppState) needs { giga_bridge.NativeWin } {
+    if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "sessions" }, mut s.ipc_rx_buf, 150) is .Some(rep) && rep.ok {
+        s.sessions = rep.sessions
+    } else {
+        s.sessions = giga_bridge.enum_sessions()
+    }
+    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+}
+
 priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, giga_bridge.NativeWin } {
     if !s.icon_applied {
         if giga_bridge.NativeWin.win_apply_app_icon() != 0 {
@@ -5145,6 +5383,22 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
         Msg.RefreshLive => {
             let _ = poll_live_state(mut s, true)
             s.status_note = "Refreshed"
+        }
+        Msg.RefreshSessions => {
+            refresh_live_sessions(mut s)
+            s.app_notice = "Found ${s.sessions.len()} active audio session(s)"
+        }
+        Msg.BrowseChannelExe { id } => {
+            if giga_bridge.pick_exe_file() is .Some(picked) {
+                let added = add_apps_to_channel(mut s, id, picked)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                if added > 0 {
+                    save_and_sync(mut s)
+                }
+            }
+        }
+        Msg.EditAppInput { change } => {
+            apply_msg_pure(mut s, Msg.EditAppInput { change: move change })
         }
         Msg.SaveAndReload => {
             save_and_sync(mut s)
@@ -5198,8 +5452,14 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
             }
         }
         other => {
-            apply_msg_pure(mut s, other)
-            match other {
+            let copy_msg = other.clone()
+            apply_msg_pure(mut s, move other)
+            match copy_msg {
+                Msg.ToggleChannelInspector { .. } => {
+                    if s.inspector_open {
+                        refresh_live_sessions(mut s)
+                    }
+                }
                 Msg.ToggleChannelMute { id } | Msg.SetChannelVol { id, .. } => {
                     if find_channel_by_id(s.cfg, id) is .Some(i) {
                         let pkt = encode_bin_vol_frame(86u8, id, s.cfg.channels[i].master_volume, s.cfg.channels[i].muted)
@@ -5243,6 +5503,7 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
                     let _ = giga_bridge.ipc_call_raw_buf(pkt, mut s.ipc_rx_buf, 60)
                 }
                 Msg.CreateChannel | Msg.DeleteChannel { .. } | Msg.CreateMix | Msg.DeleteMix { .. }
+                | Msg.AddChannelApp { .. } | Msg.AddSessionApp { .. } | Msg.RemoveChannelApp { .. }
                 | Msg.CreatePad | Msg.DeletePad { .. } | Msg.ClearPadAudio { .. } | Msg.SetPadMode { .. }
                 | Msg.SetPadHotkeyPreset { .. } | Msg.SetPadBank { .. } | Msg.SetPadColor { .. } => {
                     save_and_sync(mut s)
@@ -5254,14 +5515,14 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
 }
 
 priv fn app_shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
-    // MotionPref.Instant skips start_tracks node-map diffing on every rebuild; right-sized node capacities save RAM!
+    // MotionPref.Instant skips start_tracks node-map diffing on every rebuild; 1536 capacity handles 120-game lists cleanly!
     sh.window_with(
         .Main,
         "GIGA BLOOD",
         ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.Size { w: 1400.0, h: 820.0 } },
             motion: .Instant,
-            capacity: 768u64,
+            capacity: 1536u64,
         },
     )
     sh.on_close(Msg.CloseRequested)

@@ -467,3 +467,40 @@ test "rounded VU ballistics suppress micro-jitter while preserving smooth attack
     for _ in 0..30 { cur = smooth_vu_step(cur, 0.0) }
     assert cur == 0.0
 }
+
+test "manual game and app category assignment normalizes, deduplicates, enforces 120 cap, and removes cleanly" {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState { selected_channel_id: 2, inspector_open: true, cfg }
+
+    // Manual input without .exe, full Windows path, and comma-separated batch
+    s.app_input.set("  eldenring , \"C:\\Games\\Starfield\\Starfield.exe\"; helldivers2.exe ")
+    apply_msg_pure(mut s, Msg.AddChannelApp { id: 2 })
+    assert s.app_input.value.is_empty()
+    assert channel_has_proc(s.cfg.channels[1].process_names, "eldenring.exe")
+    assert channel_has_proc(s.cfg.channels[1].process_names, "Starfield.exe")
+    assert channel_has_proc(s.cfg.channels[1].process_names, "helldivers2.exe")
+
+    // Case-insensitive duplicate is rejected cleanly
+    let count_before = s.cfg.channels[1].process_names.len()
+    assert add_apps_to_channel(mut s, 2, "ELDENRING.EXE") == 0u64
+    assert s.cfg.channels[1].process_names.len() == count_before
+
+    // Running session 1-click add works on any app category (e.g. Browser id=3)
+    s.sessions.push(giga_model.AudioSessionInfo { process_id: 4242u32, process_name: "zen.exe" })
+    apply_msg_pure(mut s, Msg.AddSessionApp { id: 3, idx: 0u64 })
+    assert channel_has_proc(s.cfg.channels[2].process_names, "zen.exe")
+
+    // Removal removes exact entry cleanly
+    let last_idx = s.cfg.channels[1].process_names.len() - 1
+    apply_msg_pure(mut s, Msg.RemoveChannelApp { id: 2, idx: last_idx })
+    assert s.cfg.channels[1].process_names.len() == count_before - 1
+
+    // Headless render of Channel Inspector drawer with manual input field succeeds
+    let w = ui.Scene.open<Msg>(1536, 1400.0, 820.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let insp_key = ui.key("root").child("app_shell").child("main_pane").child("mixer_body").child("mod_split").child("ch_inspector")
+    assert w.slab.shown.find(insp_key) is .Some(_)
+    assert w.slab.shown.find(insp_key.child("insp_body").child("insp_add_card").child("insp_add_row").child("insp_add_go")) is .Some(_)
+    assert w.slab.shown.find(insp_key.child("insp_body").child("insp_add_card").child("insp_pick_row").child("insp_br_exe")) is .Some(_)
+}

@@ -1,19 +1,23 @@
-# GIGA-BLOOD v4.0.3 — 100% Pure-Blood Windows Audio Mixer & Real-Time DSP Engine
+# GIGA-BLOOD v4.0.4 — 100% Pure-Blood Windows Audio Mixer & Real-Time DSP Engine
 
 Ultra-lightweight, zero-GC, **zero-engine-DLL** Windows audio mixer, real-time AVX2/FMA DSP rack, 16-voice soundboard, and Direct3D 12 GPU mixer UI written in **Blood (`v0.0.28`, `x86-64-v3`)**.
 
 No `BssAudioEngine.dll`, no `bss_deepfilter.dll`, no C++/Rust runtime dependencies — just two standalone executables (`Giga.exe` + `GigaUI.exe`, **`4.04 MB`** total footprint) with 100% drop-in compatibility for `%APPDATA%\BettterSoundSystem\config.json`, `\\.\pipe\GigaAudioIPC_v1`, Virtual USB Audio channels/mics, and **GigaDeck** Stream Deck Plus.
 
-## 1-Click Install (Windows 10 / 11 x64 — Zero Prerequisites)
+## 1-Click Install / Update (Windows 10 / 11 x64 — Zero Prerequisites)
 
-### Option A: One-Line PowerShell Install (Recommended — No ZIP Needed)
-Open PowerShell and run:
+### Option A: One-Line PowerShell Install (Fresh PC — No ZIP Needed)
 ```powershell
 irm https://raw.githubusercontent.com/Namiumm/GIGA-BLOOD/main/install.ps1 | iex
 ```
 
-### Option B: Download ZIP
-1. Download **`GIGA-BLOOD-v4.0.3-WIN64.zip`** from [Releases](https://github.com/Namiumm/GIGA-BLOOD/releases/latest).
+### Option B: One-Line Patch for Existing Installs (Preserves `config.json`)
+```powershell
+irm https://raw.githubusercontent.com/Namiumm/GIGA-BLOOD/main/patch.ps1 | iex
+```
+
+### Option C: Download ZIP
+1. Download **`GIGA-BLOOD-v4.0.4-WIN64.zip`** from [Releases](https://github.com/Namiumm/GIGA-BLOOD/releases/latest).
 2. Right-click the zip → **Extract All...**, then double-click **`Install-GigaBlood.cmd`** (accept the UAC prompt). *(Even if you double-click `Install-GigaBlood.cmd` directly inside the zip preview, it will auto-locate and extract the zip from Downloads for you!)*
 3. The installer automatically:
    - Installs `Giga.exe` + `GigaUI.exe` + app-local `vcruntime140.dll` into `C:\Program Files\Giga`

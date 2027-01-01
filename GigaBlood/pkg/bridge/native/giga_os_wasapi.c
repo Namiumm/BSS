@@ -1103,6 +1103,9 @@ static int proc_name_matches(const wchar_t *exe, const wchar_t *pat) {
     return _wcsicmp(exe, with_ext) == 0;
 }
 
+static wchar_t g_sys_prev_def_ren[BSS_MAX_ID_STR] = {0};
+static wchar_t g_sys_managed_ep[BSS_MAX_ID_STR] = {0};
+
 // Hard positive-feedback circuit-breaker: NEVER allow loopback capture on an empty/default
 // output endpoint OR on any active render/monitor output endpoint currently being driven by Giga!
 static int is_feedback_render_target(const wchar_t *dev_id) {
@@ -1119,6 +1122,54 @@ static int is_feedback_render_target(const wchar_t *dev_id) {
     }
     LeaveCriticalSection(&g_render_cs);
     return hit;
+}
+
+static int has_active_monitor_output(void) {
+    if (!g_render_cs_init) return 0;
+    int ok = 0;
+    EnterCriticalSection(&g_render_cs);
+    int mon = (int)InterlockedCompareExchange(&g_mon_render_idx, -1, -1);
+    if (mon >= 0 && mon < GIGA_MAX_RENDERS && g_renders[mon] && g_renders[mon]->in_use &&
+        InterlockedCompareExchange(&g_renders[mon]->failed, 0, 0) == 0) {
+        ok = 1;
+    } else {
+        for (int i = 0; i < GIGA_MAX_RENDERS; i++) {
+            if (g_renders[i] && g_renders[i]->in_use &&
+                InterlockedCompareExchange(&g_renders[i]->failed, 0, 0) == 0) {
+                ok = 1;
+                break;
+            }
+        }
+    }
+    LeaveCriticalSection(&g_render_cs);
+    return ok;
+}
+
+static int is_name_claimed_by_app_channel_locked(const wchar_t *exe) {
+    if (!exe || !exe[0]) return 0;
+    for (int ci = 0; ci < GIGA_MAX_CHANNELS; ci++) {
+        GigaChanBinding *b = &g_chans[ci];
+        if (!b->in_use || b->source_type != 0) continue;
+        for (int pi = 0; pi < b->proc_count; pi++) {
+            if (proc_name_matches(exe, b->proc_names[pi])) return 1;
+        }
+    }
+    return 0;
+}
+
+static void save_physical_default_playback_if_needed(const wchar_t *cur_def) {
+    if (!cur_def || !cur_def[0]) return;
+    BssAudioDeviceInfo devs[64];
+    int32_t n = giga_os_enum_devices(devs, 64);
+    for (int32_t i = 0; i < n; i++) {
+        if (!devs[i].isCapture && _wcsicmp(devs[i].id, cur_def) == 0) {
+            if (!devs[i].isVirtual) {
+                wcsncpy(g_sys_prev_def_ren, cur_def, BSS_MAX_ID_STR - 1);
+                g_sys_prev_def_ren[BSS_MAX_ID_STR - 1] = L'\0';
+            }
+            return;
+        }
+    }
 }
 
 static void run_discovery_pass(void) {
@@ -1146,6 +1197,13 @@ static void run_discovery_pass(void) {
         }
         CloseHandle(hSnap);
     }
+
+    uint32_t claimed_pids[256];
+    int claimed_cnt = 0;
+    wchar_t sys_usb_ep[BSS_MAX_ID_STR] = {0};
+    int sys_ch_idx = -1;
+    int32_t sys_ch_id = -1;
+    int has_sys_usb = 0;
 
     EnterCriticalSection(&g_cap_cs);
     for (int ci = 0; ci < GIGA_MAX_CHANNELS; ci++) {
@@ -1190,11 +1248,18 @@ static void run_discovery_pass(void) {
                 InterlockedExchange(&b->active_app_count, b->cap_count > 0 ? 1 : 0);
             }
         } else if (b->source_type == 4) {
-            // SourceType 4 = System (Other): prefer Virtual USB playback sink; NEVER fall back to monitor/default loopback!
+            // SourceType 4 = System Catch-All: prefer Virtual USB playback sink; NEVER loopback monitor DAC!
             wchar_t usb_ep[BSS_MAX_ID_STR] = {0};
             int has_usb = giga_os_usb_ch_get_endpoint_id(b->ch_id, usb_ep, BSS_MAX_ID_STR);
-            if (has_usb) {
+            if (has_usb && usb_ep[0] && !is_feedback_render_target(usb_ep)) {
                 if (b->cap_count > 0) stop_channel_caps_locked(b);
+                if (!has_sys_usb) {
+                    wcsncpy(sys_usb_ep, usb_ep, BSS_MAX_ID_STR - 1);
+                    sys_usb_ep[BSS_MAX_ID_STR - 1] = L'\0';
+                    sys_ch_idx = ci;
+                    sys_ch_id = b->ch_id;
+                    has_sys_usb = 1;
+                }
                 InterlockedExchange(&b->active_app_count, giga_os_usb_ch_is_streaming(b->ch_id) ? 1 : 0);
             } else if (!is_feedback_render_target(b->device_id)) {
                 int need_start = (b->cap_count == 0);
@@ -1224,6 +1289,7 @@ static void run_discovery_pass(void) {
                         all_matched[all_cnt] = snaps[si].pid;
                         all_ppids[all_cnt] = snaps[si].ppid;
                         all_cnt++;
+                        if (claimed_cnt < 256) claimed_pids[claimed_cnt++] = snaps[si].pid;
                         break;
                     }
                 }
@@ -1307,6 +1373,51 @@ static void run_discovery_pass(void) {
         }
     }
     LeaveCriticalSection(&g_cap_cs);
+
+    // True Catch-All System Audio enforcement (outside g_cap_cs!):
+    // 1. Ensure System Virtual USB sink is Windows Default Playback while monitor output is live.
+    // 2. Actively route ALL uncategorized live audio sessions (already-running apps, stale Windows
+    //    per-app overrides, or apps removed from explicit categories) into System Virtual USB sink!
+    if (has_sys_usb && has_active_monitor_output()) {
+        wchar_t cur_def[BSS_MAX_ID_STR] = {0};
+        if (giga_os_get_default_endpoint_id(0, cur_def, BSS_MAX_ID_STR) && _wcsicmp(cur_def, sys_usb_ep) != 0) {
+            save_physical_default_playback_if_needed(cur_def);
+            if (giga_os_set_default_endpoint(0, sys_usb_ep)) {
+                wcsncpy(g_sys_managed_ep, sys_usb_ep, BSS_MAX_ID_STR - 1);
+                g_sys_managed_ep[BSS_MAX_ID_STR - 1] = L'\0';
+            }
+        } else if (cur_def[0] && _wcsicmp(cur_def, sys_usb_ep) == 0 && !g_sys_managed_ep[0]) {
+            wcsncpy(g_sys_managed_ep, sys_usb_ep, BSS_MAX_ID_STR - 1);
+            g_sys_managed_ep[BSS_MAX_ID_STR - 1] = L'\0';
+        }
+
+        BssAudioSessionInfo sess[64];
+        int32_t scnt = giga_os_enum_sessions(sess, 64);
+        int32_t uncat_cnt = 0;
+        for (int32_t si = 0; si < scnt; si++) {
+            uint32_t pid = sess[si].processId;
+            if (pid == 0) continue;
+            int claimed = 0;
+            for (int c = 0; c < claimed_cnt; c++) {
+                if (claimed_pids[c] == pid) { claimed = 1; break; }
+            }
+            if (!claimed) {
+                EnterCriticalSection(&g_cap_cs);
+                claimed = is_name_claimed_by_app_channel_locked(sess[si].processName);
+                LeaveCriticalSection(&g_cap_cs);
+            }
+            if (claimed) continue;
+
+            uncat_cnt++;
+            if (_wcsicmp(sess[si].endpointId, sys_usb_ep) != 0) {
+                giga_os_route_process_to_endpoint(pid, sys_usb_ep);
+            }
+        }
+        if (sys_ch_idx >= 0 && sys_ch_idx < GIGA_MAX_CHANNELS) {
+            int32_t act = uncat_cnt > 0 ? uncat_cnt : (giga_os_usb_ch_is_streaming(sys_ch_id) ? 1 : 0);
+            InterlockedExchange(&g_chans[sys_ch_idx].active_app_count, act);
+        }
+    }
 }
 
 static DWORD WINAPI discovery_thread_fn(LPVOID param) {
@@ -1558,6 +1669,16 @@ void giga_os_audio_shutdown(void) {
             }
         }
         LeaveCriticalSection(&g_render_cs);
+    }
+
+    // Restore user's physical default playback device cleanly if we managed System catch-all
+    if (g_sys_prev_def_ren[0] && g_sys_managed_ep[0]) {
+        wchar_t cur_def[BSS_MAX_ID_STR] = {0};
+        if (giga_os_get_default_endpoint_id(0, cur_def, BSS_MAX_ID_STR) &&
+            _wcsicmp(cur_def, g_sys_managed_ep) == 0) {
+            giga_os_set_default_endpoint(0, g_sys_prev_def_ren);
+        }
+        g_sys_managed_ep[0] = L'\0';
     }
 
     giga_os_usb_stop();

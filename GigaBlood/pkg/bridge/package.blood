@@ -92,6 +92,7 @@ Package {
             "giga_win_set_startup",
             "giga_win_sleep_ms",
             "giga_win_pick_audio_file",
+            "giga_win_pick_exe_file",
         ]
         windows: Link {
             c_sources: [

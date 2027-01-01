@@ -138,6 +138,7 @@ pub shareable extern service NativeWin {
     fn win_set_startup(enabled: i32, minimized: i32) -> i32 = "giga_win_set_startup"
     fn win_sleep_ms(ms: i32) = "giga_win_sleep_ms"
     fn win_pick_audio_file(@ptr mut out: [u8], cap: u64) -> i32 = "giga_win_pick_audio_file"
+    fn win_pick_exe_file(@ptr mut out: [u8], cap: u64) -> i32 = "giga_win_pick_exe_file"
 }
 
 priv fn bytes_slice_to_str(buf: [u8], n: i32) -> str {
@@ -345,6 +346,14 @@ pub fn sync_soundboard_pads(cfg: giga_model.MixerConfig) needs { NativeWin } {
 pub fn pick_audio_file() -> Option<str> needs { NativeWin } {
     let buf: [u8; 2048] = [0u8; 2048]
     let n = NativeWin.win_pick_audio_file(mut buf, 2048u64)
+    if n <= 0 { return .None }
+    let s = bytes_slice_to_str(buf, n)
+    if s.is_empty() { .None } else { .Some(s) }
+}
+
+pub fn pick_exe_file() -> Option<str> needs { NativeWin } {
+    let buf: [u8; 2048] = [0u8; 2048]
+    let n = NativeWin.win_pick_exe_file(mut buf, 2048u64)
     if n <= 0 { return .None }
     let s = bytes_slice_to_str(buf, n)
     if s.is_empty() { .None } else { .Some(s) }

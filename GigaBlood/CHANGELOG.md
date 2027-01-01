@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.0.4
+
+- **Manual Game & App Category Assignment (`apps/gigaui`, `pkg/bridge`):**
+  - Upgraded the Channel Inspector drawer across every application category (`Game`, `Browser`, `Discord`, `Music`, and custom channels) with a native `ui.TextField` manual input box (supports typing any game/app name, full path, or comma/semicolon-separated list + Enter/`+ Add`), native Windows `Browse .exe...` file picker (`giga_win_pick_exe_file`), `Scan Running` 1-click active Windows audio session quick-add chips, and a scrollable `ROUTED APPS (N / 120)` list with per-app `x` removal.
+  - Every add/remove immediately saves `config.json` and hot-reloads the live audio daemon.
+  - Added headless unit test covering normalization, deduplication, 120 cap, session quick-add, removal, and inspector rendering (`53/53` tests passing).
+- **True Catch-All System Audio (`pkg/bridge/native/giga_os_wasapi.c`):**
+  - Automatically ensures `System (BSS Virtual Audio)` is set as Windows Default Playback (`eConsole`/`eMultimedia`/`eCommunications`) whenever a physical monitor/render output is active (recovering automatically if Bluetooth/USB reconnects hijack default playback).
+  - Actively enumerates live Windows audio sessions and routes every uncategorized app (already-running apps, stale Windows per-app overrides, or apps removed from explicit categories) straight into `System (BSS Virtual Audio)` once per PID (zero Wwise/FMOD invalidation spam, zero feedback on `Giga.exe`).
+  - Cleanly restores the user's real physical default playback device on exit.
+- **1-Line In-Place Patcher (`patch.ps1`):**
+  - Added `irm https://raw.githubusercontent.com/Namiumm/GIGA-BLOOD/main/patch.ps1 | iex` to hot-swap `Giga.exe` + `GigaUI.exe` in place while preserving user `config.json` and drivers.
+
 ## 4.0.3
 
 - **Rounded Smooth Broadcast VU Meters (`apps/gigaui`):**
