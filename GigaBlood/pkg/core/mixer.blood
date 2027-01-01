@@ -418,3 +418,36 @@ pub fn mixer_process_block(mut m: MixerGraph, frames_in: u64) {
         m.telemetry.idle_blocks += 1
     }
 }
+
+pub fn mixer_remove_channel(mut m: MixerGraph, id: i32) {
+    let next = Vec.new<MixerChannel>()
+    let old = std.mem.take(mut m.channels)
+    for i in 0u64..old.len() {
+        if old[i].id != id {
+            next.push(old[i].clone())
+        }
+    }
+    m.channels = next
+    mixer_rebind_cell_indices(mut m)
+}
+
+pub fn mixer_remove_mix(mut m: MixerGraph, id: i32) {
+    let next = Vec.new<MixerMix>()
+    let old = std.mem.take(mut m.mixes)
+    for i in 0u64..old.len() {
+        if old[i].id != id {
+            next.push(old[i].clone())
+        }
+    }
+    m.mixes = next
+    mixer_rebind_cell_indices(mut m)
+}
+
+pub fn mixer_copy_channel_spectrum(mut m: MixerGraph, ch_id: i32, mut out_bins: [f32]) -> u64 {
+    for i in 0u64..m.channels.len() {
+        if m.channels[i].id == ch_id {
+            return dsp_copy_spectrum_db(mut m.channels[i].dsp, mut out_bins)
+        }
+    }
+    0u64
+}

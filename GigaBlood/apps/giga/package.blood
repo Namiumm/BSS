@@ -3,7 +3,7 @@ Package {
     name: "giga"
     version: "3.5.0"
     entry: "giga.main"
-    caps: [.Clock, .Env, .Fs, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
     deps: [
         Dep { name: "giga_core", source: .Path { path: "../../pkg/core" } },
         Dep { name: "giga_model", source: .Path { path: "../../pkg/model" }, caps: [.Env, .Fs] },

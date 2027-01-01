@@ -23,7 +23,7 @@ pub const REPLY_LIVE_SNAPSHOT_FULL: i32 = 10
 pub const REPLY_LIVE_BIN: i32 = 11
 pub const REPLY_STATUS_BIN: i32 = 12
 
-pub extern service NativeWin {
+pub shareable extern service NativeWin {
     fn eng_load() -> i32 = "giga_eng_load"
     fn eng_is_loaded() -> i32 = "giga_eng_is_loaded"
     fn eng_init(sr: i32, bf: i32) -> i32 = "giga_eng_init"
@@ -80,6 +80,36 @@ pub extern service NativeWin {
     fn eng_soundboard_stop(pad_id: i32) -> i32 = "giga_eng_soundboard_stop"
     fn eng_soundboard_stop_all() = "giga_eng_soundboard_stop_all"
     fn eng_soundboard_states_json(@ptr mut out: [u8], cap: u64) -> i32 = "giga_eng_soundboard_states_json"
+
+    // Pure-Blood RT Audio Thread -> Minimal Pure-C11 OS Hardware I/O
+    fn os_rt_enter(sr: i32, bf: i32) = "giga_os_rt_enter"
+    fn os_rt_leave() = "giga_os_rt_leave"
+    fn os_rt_wait_tick(is_active: i32) -> u32 = "giga_os_rt_wait_tick"
+    fn os_qpc_now_us() -> u64 = "giga_os_qpc_now_us"
+    fn os_cap_pull_channel(ch_id: i32, @ptr mut out_stereo: [f32], frames: u64) -> i32 = "giga_os_cap_pull_channel"
+    fn os_cap_active_count() -> i32 = "giga_os_cap_active_count"
+    fn os_cap_app_count(ch_id: i32) -> i32 = "giga_os_cap_app_count"
+    fn os_render_push_mix(mix_id: i32, @ptr stereo: [f32], frames: u64) = "giga_os_render_push_mix"
+    fn os_render_push_monitor(@ptr stereo: [f32], frames: u64) = "giga_os_render_push_monitor"
+    fn os_render_active_count() -> i32 = "giga_os_render_active_count"
+    fn os_usb_mic_push(mix_id: i32, @ptr stereo: [f32], frames: u64) = "giga_os_usb_mic_push"
+    fn os_mf_decode_file(@ptr path: [u8], path_len: u64, @ptr mut out_pcm: [f32], max_floats: u64, @ptr mut out_sr: [i32]) -> i32 = "giga_os_mf_decode_file"
+    fn os_publish_telemetry(
+        cpu_pct: f32, lat_ms: f32, sr: i32, bf: i32,
+        total_blocks: u64, xruns: u32, cap_cnt: i32, ren_cnt: i32,
+        sb_voices: i32, running: i32, idle_blocks: u64,
+    ) = "giga_os_publish_telemetry"
+    fn os_publish_ch_meter(
+        idx: i32, count: i32, ch_id: i32,
+        pre_l: f32, pre_r: f32, post_l: f32, post_r: f32, rms: f32,
+        gate_db: f32, comp_gr: f32, comp_in: f32, deess_gr: f32, lim_gr: f32,
+        gate_open: i32, clipping: i32, active_apps: i32,
+    ) = "giga_os_publish_ch_meter"
+    fn os_publish_mix_meter(idx: i32, count: i32, mix_id: i32, peak_l: f32, peak_r: f32, rms: f32) = "giga_os_publish_mix_meter"
+    fn os_publish_pad_state(idx: i32, count: i32, pad_id: i32, playing: i32, progress: f32, duration_sec: f32) = "giga_os_publish_pad_state"
+    fn os_publish_spectrum(ch_id: i32, @ptr bins: [f32], count: u64) = "giga_os_publish_spectrum"
+    fn os_wanted_spectrum_ch() -> i32 = "giga_os_wanted_spectrum_ch"
+    fn os_fastcmd_pop(@ptr mut op: [i32], @ptr mut a: [i32], @ptr mut b: [i32], @ptr mut f: [f32], @ptr mut flags: [i32]) -> i32 = "giga_os_fastcmd_pop"
 
     fn ipc_server_start() -> i32 = "giga_ipc_server_start"
     fn ipc_server_stop() = "giga_ipc_server_stop"

@@ -1,8 +1,9 @@
-/// GigaBlood Windows native bridge: dynamic BssAudioEngine.dll loader,
-/// Named Pipe IPC (`\\.\pipe\GigaAudioIPC_v1`), Win32 System Tray, Global Hotkeys, and OS utilities.
+/// GigaBlood Windows native bridge: Pure-C11 OS hardware I/O (WASAPI, Process Loopback, USB/IP,
+/// Media Foundation), Named Pipe IPC (`\\.\pipe\GigaAudioIPC_v1`), Ultralight Win32 System Tray,
+/// Global Hotkeys, and OS utilities. ZERO C++, ZERO BssAudioEngine.dll!
 Package {
     name: "giga_bridge"
-    version: "3.0.0"
+    version: "3.5.0"
     caps: [.Env, .Fs]
     deps: [
         Dep { name: "giga_model", source: .Path { path: "../model" }, caps: [.Env, .Fs] },
@@ -46,6 +47,25 @@ Package {
             "giga_eng_soundboard_stop",
             "giga_eng_soundboard_stop_all",
             "giga_eng_soundboard_states_json",
+            "giga_os_rt_enter",
+            "giga_os_rt_leave",
+            "giga_os_rt_wait_tick",
+            "giga_os_qpc_now_us",
+            "giga_os_cap_pull_channel",
+            "giga_os_cap_active_count",
+            "giga_os_cap_app_count",
+            "giga_os_render_push_mix",
+            "giga_os_render_push_monitor",
+            "giga_os_render_active_count",
+            "giga_os_usb_mic_push",
+            "giga_os_mf_decode_file",
+            "giga_os_publish_telemetry",
+            "giga_os_publish_ch_meter",
+            "giga_os_publish_mix_meter",
+            "giga_os_publish_pad_state",
+            "giga_os_publish_spectrum",
+            "giga_os_wanted_spectrum_ch",
+            "giga_os_fastcmd_pop",
             "giga_ipc_server_start",
             "giga_ipc_server_stop",
             "giga_ipc_server_poll",
@@ -74,9 +94,17 @@ Package {
             "giga_win_pick_audio_file",
         ]
         windows: Link {
-            c_sources: ["native/giga_win.c"]
+            c_sources: [
+                "native/giga_win.c",
+                "native/giga_os_devices.c",
+                "native/giga_os_wasapi.c",
+                "native/giga_os_usbip.c",
+            ]
             c_flags: ["-std=c11", "-O3", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE"]
-            libs: ["user32", "gdi32", "shell32", "advapi32", "psapi", "kernel32", "winmm"]
+            libs: [
+                "user32", "gdi32", "shell32", "advapi32", "psapi", "kernel32", "winmm",
+                "ole32", "avrt", "mmdevapi", "mfplat", "mfreadwrite", "mfuuid", "ws2_32", "propsys", "runtimeobject",
+            ]
         }
     }
 }
