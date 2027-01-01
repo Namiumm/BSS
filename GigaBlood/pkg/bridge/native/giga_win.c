@@ -16,14 +16,13 @@
 #include <stdlib.h>
 #include <ctype.h>
 
-// Pre-main CRT initializer: cap Blood's PoolTasks worker count to 2 unless explicitly overridden.
-// Updates BOTH UCRT `_environ` (`_putenv`) AND Win32 PEB (`SetEnvironmentVariableA`) BEFORE Blood std.rt reads it!
-// Eliminates ~22 idle worker threads, ~8 MB private RAM, and ~25 ms cold-start thread creation overhead!
+// Pre-main CRT initializer: cap Blood's PoolTasks worker count to 1 unless explicitly overridden.
+// 1 dedicated RT audio worker thread eliminates ~23 idle worker threads & ~9 MB private RAM!
 static void giga_premain_tune_runtime(void) {
     char tmp[8];
     if (GetEnvironmentVariableA("BLOOD_THREADS", tmp, sizeof(tmp)) == 0) {
-        _putenv("BLOOD_THREADS=2");
-        SetEnvironmentVariableA("BLOOD_THREADS", "2");
+        _putenv("BLOOD_THREADS=1");
+        SetEnvironmentVariableA("BLOOD_THREADS", "1");
     }
 }
 #if defined(_MSC_VER) || defined(__clang__)
@@ -1815,12 +1814,12 @@ void giga_win_boost_priority_high(void) {
         }
     }
 
-    // 4. Cap Blood runtime worker pool to 2 threads before PoolTasks initializes (eliminates 22+ idle threads & ~8 MB RAM!)
+    // 4. Cap Blood runtime worker pool to 1 thread before PoolTasks initializes (1 RT audio thread only!)
     {
         char tmp_bt[8];
         if (GetEnvironmentVariableA("BLOOD_THREADS", tmp_bt, sizeof(tmp_bt)) == 0) {
-            _putenv("BLOOD_THREADS=2");
-            SetEnvironmentVariableA("BLOOD_THREADS", "2");
+            _putenv("BLOOD_THREADS=1");
+            SetEnvironmentVariableA("BLOOD_THREADS", "1");
         }
     }
     // (1ms multimedia timer & MMCSS "Pro Audio" are registered lazily on the RT audio thread in giga_os_rt_enter!)

@@ -15,7 +15,7 @@ pub const DSP_SPECTRUM_BINS: u64 = 64
 priv const DSP_MAX_COMP_LA: u64 = 256
 priv const DSP_LIM_RING: u64 = 128
 priv const DSP_RTA_FFT: u64 = 1024
-priv const DSP_TILE: u64 = 512
+priv const DSP_TILE: u64 = 128
 
 @derive(Copy)
 pub struct EqBandSpec {
@@ -532,10 +532,11 @@ pub fn dsp_new() -> ChannelDspChain {
         lim_deq_head: 0,
         lim_deq_tail: 0,
         rta_plan,
-        rta_ring: Vec.filled<f32>(DSP_RTA_FFT, 0.0),
+        // Lazy-allocated ONLY when UI polls RTA spectrum (saves ~12 KB per idle channel!)
+        rta_ring: Vec.new<f32>(),
         rta_window,
-        rta_re: Vec.filled<f32>(DSP_RTA_FFT, 0.0),
-        rta_im: Vec.filled<f32>(DSP_RTA_FFT, 0.0),
+        rta_re: Vec.new<f32>(),
+        rta_im: Vec.new<f32>(),
         rta_k0: Vec.filled<u32>(DSP_SPECTRUM_BINS, 1u32),
         rta_k1: Vec.filled<u32>(DSP_SPECTRUM_BINS, 1u32),
         rta_bins_db: Vec.filled<f32>(DSP_SPECTRUM_BINS, -96.0),
@@ -697,7 +698,7 @@ pub fn dsp_prepare(mut ch: ChannelDspChain, sample_rate: f32) {
         ch.rta_k1[b] = k1.to_u32()
         ch.rta_bins_db[b] = -96.0
     }
-    for i in 0u64..DSP_RTA_FFT { ch.rta_ring[i] = 0.0 }
+    for i in 0u64..ch.rta_ring.len() { ch.rta_ring[i] = 0.0 }
     ch.rta_write_idx = 0
     ch.rta_decim = 0
 
@@ -762,6 +763,11 @@ pub fn dsp_get_telemetry(ch: ChannelDspChain) -> DspTelemetry {
 pub fn dsp_copy_spectrum_db(mut ch: ChannelDspChain, mut out_bins: [f32]) -> u64 {
     let n = std.num.min(out_bins.len(), DSP_SPECTRUM_BINS)
     if n == 0 { return 0 }
+    if ch.rta_ring.is_empty() {
+        ch.rta_ring = Vec.filled<f32>(DSP_RTA_FFT, 0.0)
+        ch.rta_re = Vec.filled<f32>(DSP_RTA_FFT, 0.0)
+        ch.rta_im = Vec.filled<f32>(DSP_RTA_FFT, 0.0)
+    }
     ch.rta_countdown = 60
     for i in 0u64..n {
         out_bins[i] = ch.rta_bins_db[i]

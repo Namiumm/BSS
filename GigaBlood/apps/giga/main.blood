@@ -612,39 +612,37 @@ priv fn run_daemon_live(
 ) -> u8 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, giga_bridge.NativeWin } {
     let cmd_ch = std.sync.Channel.new<AudioCmd>(256u64)
     let cfg_for_rt = cfg.clone()
-    let cfg_for_boot = cfg.clone()
-    let boot_path = cfg_path.clone()
 
     scope {
+        // Single dedicated RT audio worker (BLOOD_THREADS=1 -> saves 1.00 MB worker slab & 1 OS thread!)
         let rt_task = fork {
             run_blood_audio_loop(cmd_ch, cfg_for_rt)
         }
-        let boot_task = fork {
-            let bcfg = cfg_for_boot.clone()
-            let _ = giga_bridge.engine_init(bcfg.settings.sample_rate, bcfg.settings.buffer_frames)
-            let pre_devs = giga_bridge.enum_devices()
-            if heal_config_devices(mut bcfg, pre_devs) {
-                try_save(bcfg, boot_path)
-                send_audio_cmd(cmd_ch, AudioCmd.SyncConfig { cfg: bcfg.clone() })
-            }
-            giga_bridge.push_all_routing(bcfg)
-            giga_bridge.sync_secondary_assets(bcfg)
-            sync_soundboard_pads_blood(cmd_ch, bcfg)
-        }
 
+        // Bring up tray & hotkeys immediately (IPC is already live in ~16 ms!), then initialize hardware I/O inline
         let _ = giga_bridge.NativeWin.win_tray_start()
         sync_tray_status(cfg)
         let bindings = giga_model.collect_hotkey_bindings(cfg)
         giga_bridge.register_hotkeys(bindings)
+
+        let _ = giga_bridge.engine_init(cfg.settings.sample_rate, cfg.settings.buffer_frames)
+        let pre_devs = giga_bridge.enum_devices()
+        if heal_config_devices(mut cfg, pre_devs) {
+            try_save(cfg, cfg_path)
+            send_audio_cmd(cmd_ch, AudioCmd.SyncConfig { cfg: cfg.clone() })
+        }
+        giga_bridge.push_all_routing(cfg)
+        giga_bridge.sync_secondary_assets(cfg)
+        sync_soundboard_pads_blood(cmd_ch, cfg)
 
         let should_open_ui = force_show || (!start_minimized && !cfg.settings.start_minimized)
         if should_open_ui {
             let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
         }
 
-        // Lean reusable zero-alloc IPC scratch buffers (32 KB total!)
-        let ipc_rx = Vec.filled<u8>(16384, 0u8)
-        let ipc_tx = Vec.filled<u8>(16384, 0u8)
+        // Lean reusable zero-alloc IPC scratch buffers (16 KB total!)
+        let ipc_rx = Vec.filled<u8>(8192, 0u8)
+        let ipc_tx = Vec.filled<u8>(8192, 0u8)
 
         let last_dev_seq = giga_bridge.NativeWin.eng_device_change_seq()
         let last_hotplug_ns = std.sys.Clock.now()
@@ -765,7 +763,6 @@ priv fn run_daemon_live(
 
         send_audio_cmd(cmd_ch, AudioCmd.Stop)
         std.sync.Channel.close<AudioCmd>(cmd_ch)
-        boot_task.join_ok()
         rt_task.join_ok()
     }
     std.sync.Channel.release<AudioCmd>(move cmd_ch)

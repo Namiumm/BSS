@@ -208,8 +208,8 @@ pub fn denoiser_new() -> VoiceDenoiser {
         in_fill: DN_HOP,
         ola_l: Vec.filled<f32>(DN_FFT_SIZE, 0.0),
         ola_r: Vec.filled<f32>(DN_FFT_SIZE, 0.0),
-        out_fifo_l: Vec.filled<f32>(4096, 0.0),
-        out_fifo_r: Vec.filled<f32>(4096, 0.0),
+        out_fifo_l: Vec.filled<f32>(1024, 0.0),
+        out_fifo_r: Vec.filled<f32>(1024, 0.0),
         out_read: 0,
         out_write: 0,
         fft_re: Vec.filled<f32>(DN_FFT_SIZE, 0.0),
@@ -222,8 +222,9 @@ pub fn denoiser_new() -> VoiceDenoiser {
         need_resample: false,
         rs_in: ResamplerState {},
         rs_out: ResamplerState {},
-        rs_buf_48k: Vec.filled<f32>(8192, 0.0),
-        rs_buf_out: Vec.filled<f32>(8192, 0.0),
+        // Lazy-allocated ONLY when sample_rate != 48 kHz (saves 64 KB per channel at 48 kHz!)
+        rs_buf_48k: Vec.new<f32>(),
+        rs_buf_out: Vec.new<f32>(),
     }
     denoiser_prepare(mut dn, 48000.0)
     dn
@@ -256,6 +257,10 @@ pub fn denoiser_prepare(mut dn: VoiceDenoiser, sample_rate: f32) {
     let sr = clamp_f32_finite(sample_rate, 8000.0, 384000.0, 48000.0)
     dn.sample_rate = sr
     dn.need_resample = abs_f32(sr - 48000.0) > 50.0
+    if dn.need_resample && dn.rs_buf_48k.is_empty() {
+        dn.rs_buf_48k = Vec.filled<f32>(8192, 0.0)
+        dn.rs_buf_out = Vec.filled<f32>(8192, 0.0)
+    }
     resampler_reset(mut dn.rs_in, sr.to_f64(), 48000.0)
     resampler_reset(mut dn.rs_out, 48000.0, sr.to_f64())
     denoiser_reset(mut dn)
@@ -372,8 +377,8 @@ priv fn denoiser_step_hop_mono(mut dn: VoiceDenoiser, strength: f32) {
 
     fft_exec(dn.plan, mut dn.fft_re, mut dn.fft_im, true)
 
-    // Overlap-add into output ring (AVX2 8-wide — DN_HOP=256 divides 4096 evenly so 8-wide stores never wrap!)
-    let mask: u64 = 4095
+    // Overlap-add into output ring (AVX2 8-wide — DN_HOP=256 divides 1024 evenly so 8-wide stores never wrap!)
+    let mask: u64 = 1023
     let ow = dn.out_write
     let oi: u64 = 0
     while oi + 8 <= DN_HOP {
@@ -417,7 +422,7 @@ priv fn denoiser_process_48k(mut dn: VoiceDenoiser, mut buf: [f32], frames: u64,
     let use_l_only = dn.prefer_mono && pk_l > 1.0e-5 && pk_r < pk_l * 0.02
     let use_r_only = dn.prefer_mono && pk_r > 1.0e-5 && pk_l < pk_r * 0.02
 
-    let mask: u64 = 4095
+    let mask: u64 = 1023
     for i in 0u64..n {
         let l = buf[i * 2]
         let r = buf[i * 2 + 1]

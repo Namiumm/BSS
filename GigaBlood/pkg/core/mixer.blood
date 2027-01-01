@@ -105,7 +105,7 @@ pub fn mixer_new(sample_rate: i32, buffer_frames: i32) -> MixerGraph {
     let block_sec = bf.to_f64() / sr.to_f64()
     let decay = std.f64.pow(0.85, block_sec / 0.010).to_f32()
     let attack = (1.0 - std.f64.pow(0.15, block_sec / 0.010)).to_f32()
-    let cap_f = std.num.max(bf.to_u64(), 1024u64)
+    let cap_f = std.num.max(bf.to_u64(), 256u64)
     MixerGraph {
         sample_rate: sr,
         buffer_frames: bf,
@@ -136,7 +136,7 @@ pub fn mixer_upsert_channel(mut m: MixerGraph, id: i32, source_type: i32, volume
     let dsp = dsp_new()
     dsp_prepare(mut dsp, m.sample_rate.to_f32())
     dsp_set_prefer_mono(mut dsp, source_type == MIXER_SRC_MIC)
-    let cap_f = std.num.max(m.buffer_frames.to_u64(), 1024u64)
+    let cap_f = std.num.max(m.buffer_frames.to_u64(), 256u64)
     m.channels.push(MixerChannel {
         id,
         source_type,
@@ -186,7 +186,7 @@ pub fn mixer_upsert_mix(mut m: MixerGraph, id: i32, volume: f32, muted: bool) {
             return
         }
     }
-    let cap_f = std.num.max(m.buffer_frames.to_u64(), 1024u64)
+    let cap_f = std.num.max(m.buffer_frames.to_u64(), 256u64)
     m.mixes.push(MixerMix {
         id,
         target_volume: vol,
