@@ -702,8 +702,8 @@ int32_t giga_os_render_active_count(void) {
 #define CAP_KIND_MIC      0
 #define CAP_KIND_LOOPBACK 1
 #define CAP_KIND_PROCESS  2
-#define GIGA_MAX_CAP_PER_CH 8
-#define GIGA_MAX_PROC_NAMES 24
+#define GIGA_MAX_CAP_PER_CH 32
+#define GIGA_MAX_PROC_NAMES 128
 
 // C11 COM Process Loopback Completion Handler (IActivateAudioInterfaceCompletionHandler + IAgileObject)
 typedef struct {
@@ -1332,9 +1332,13 @@ int32_t giga_os_cap_upsert_channel(
     const uint8_t *procs, uint64_t procs_len
 ) {
     if (!g_cap_cs_init) return -1;
-    wchar_t wd[BSS_MAX_ID_STR], wp[2048];
+    wchar_t wd[BSS_MAX_ID_STR];
     giga_utf8_to_wide(dev_id, dev_len, wd, BSS_MAX_ID_STR);
-    giga_utf8_to_wide(procs, procs_len, wp, 2048);
+    size_t wp_cap = (procs_len + 2u > 256u) ? (size_t)(procs_len + 2u) : 256u;
+    if (wp_cap > 16384u) wp_cap = 16384u;
+    wchar_t *wp = (wchar_t *)malloc(wp_cap * sizeof(wchar_t));
+    if (!wp) return -1;
+    giga_utf8_to_wide(procs, procs_len, wp, (int)wp_cap);
 
     EnterCriticalSection(&g_cap_cs);
     int idx = -1;
@@ -1352,7 +1356,7 @@ int32_t giga_os_cap_upsert_channel(
             }
         }
     }
-    if (idx < 0) { LeaveCriticalSection(&g_cap_cs); return -1; }
+    if (idx < 0) { LeaveCriticalSection(&g_cap_cs); free(wp); return -1; }
 
     GigaChanBinding *b = &g_chans[idx];
     if (b->source_type != source_type) {
@@ -1374,6 +1378,7 @@ int32_t giga_os_cap_upsert_channel(
         tok = wcstok_s(NULL, L";", &ctx);
     }
     LeaveCriticalSection(&g_cap_cs);
+    free(wp);
     if (g_disc_wake) SetEvent(g_disc_wake);
     return 0;
 }
