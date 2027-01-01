@@ -6,8 +6,15 @@ No `BssAudioEngine.dll`, no `bss_deepfilter.dll`, no C++/Rust runtime dependenci
 
 ## 1-Click Install (Windows 10 / 11 x64 — Zero Prerequisites)
 
+### Option A: One-Line PowerShell Install (Recommended — No ZIP Needed)
+Open PowerShell and run:
+```powershell
+irm https://raw.githubusercontent.com/Namiumm/GIGA-BLOOD/main/install.ps1 | iex
+```
+
+### Option B: Download ZIP
 1. Download **`GIGA-BLOOD-v4.0.3-WIN64.zip`** from [Releases](https://github.com/Namiumm/GIGA-BLOOD/releases/latest).
-2. Extract the zip anywhere and double-click **`Install-GigaBlood.cmd`** (accept the UAC prompt).
+2. Right-click the zip → **Extract All...**, then double-click **`Install-GigaBlood.cmd`** (accept the UAC prompt). *(Even if you double-click `Install-GigaBlood.cmd` directly inside the zip preview, it will auto-locate and extract the zip from Downloads for you!)*
 3. The installer automatically:
    - Installs `Giga.exe` + `GigaUI.exe` + app-local `vcruntime140.dll` into `C:\Program Files\Giga`
    - Installs the WHQL-signed Virtual USB Audio driver (`usbip2_ude` + `usbip2_filter`) for Virtual USB Channels & Virtual USB Mics
