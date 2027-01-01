@@ -1544,7 +1544,7 @@ static void format_tray_tooltip(wchar_t *dst, size_t cap) {
     if (lat10 <= 0) lat10 = 20;
     _snwprintf(
         dst, cap,
-        L"GIGA-BLOOD v3.5 \u00b7 %ld.%ld ms \u00b7 Mic %ls",
+        L"GIGA-BLOOD v4.0 \u00b7 %ld.%ld ms \u00b7 Mic %ls",
         lat10 / 10, lat10 % 10,
         muted ? L"MUTED" : L"LIVE");
     dst[cap - 1] = L'\0';
@@ -1765,15 +1765,32 @@ void giga_win_boost_priority_high(void) {
             SetEnvironmentVariableA("BLOOD_THREADS", "2");
         }
     }
+    // (1ms multimedia timer & MMCSS "Pro Audio" are registered lazily on the RT audio thread in giga_os_rt_enter!)
+}
 
-    // 5. Lock 1ms multimedia timer granularity so WASAPI / virtual USB audio never suffers 15.6ms jitter
-    if (!g_timer_1ms_active) {
-        if (timeBeginPeriod(1) == TIMERR_NOERROR) {
-            g_timer_1ms_active = 1;
+typedef UINT (WINAPI *PFN_timePeriod)(UINT);
+static PFN_timePeriod g_pTimeBegin = NULL;
+static PFN_timePeriod g_pTimeEnd   = NULL;
+
+void giga_timer_1ms_begin(void) {
+    if (g_timer_1ms_active) return;
+    if (!g_pTimeBegin) {
+        HMODULE h = LoadLibraryW(L"winmm.dll");
+        if (h) {
+            g_pTimeBegin = (PFN_timePeriod)GetProcAddress(h, "timeBeginPeriod");
+            g_pTimeEnd   = (PFN_timePeriod)GetProcAddress(h, "timeEndPeriod");
         }
     }
+    if (g_pTimeBegin && g_pTimeBegin(1) == 0) {
+        g_timer_1ms_active = 1;
+    }
+}
 
-    // (MMCSS "Pro Audio" AVRT_PRIORITY_CRITICAL is registered lazily on the RT audio thread in giga_os_rt_enter!)
+void giga_timer_1ms_end(void) {
+    if (g_timer_1ms_active) {
+        if (g_pTimeEnd) g_pTimeEnd(1);
+        g_timer_1ms_active = 0;
+    }
 }
 
 void giga_win_rt_shutdown(void) {
@@ -1781,10 +1798,7 @@ void giga_win_rt_shutdown(void) {
         g_av_revert(g_mmcss_handle);
         g_mmcss_handle = NULL;
     }
-    if (g_timer_1ms_active) {
-        timeEndPeriod(1);
-        g_timer_1ms_active = 0;
-    }
+    giga_timer_1ms_end();
 }
 
 // Intentionally no-op: calling EmptyWorkingSet() on a real-time audio daemon evicts audio ring buffers
@@ -1819,9 +1833,19 @@ int32_t giga_win_is_ui_visible(void) {
 }
 
 void giga_win_init_console_utf8(void) {
-    SetConsoleOutputCP(CP_UTF8);
+    // Under IMAGE_SUBSYSTEM_WINDOWS_GUI (zero conhost.exe spawn for daemon!), attach to parent terminal
+    // ONLY when stdout isn't already redirected to a pipe/file so CLI commands print cleanly everywhere!
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (hOut != INVALID_HANDLE_VALUE) {
+    if (hOut == NULL || hOut == INVALID_HANDLE_VALUE || GetFileType(hOut) == FILE_TYPE_UNKNOWN) {
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            FILE *dummy = NULL;
+            freopen_s(&dummy, "CONOUT$", "w", stdout);
+            freopen_s(&dummy, "CONOUT$", "w", stderr);
+            hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        }
+    }
+    SetConsoleOutputCP(CP_UTF8);
+    if (hOut != NULL && hOut != INVALID_HANDLE_VALUE) {
         DWORD mode = 0;
         if (GetConsoleMode(hOut, &mode)) {
             SetConsoleMode(hOut, mode | 0x0004 /* ENABLE_VIRTUAL_TERMINAL_PROCESSING */);

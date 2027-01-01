@@ -27,6 +27,64 @@
 #include <stdlib.h>
 
 // =========================================================================
+// Lazy-Loaded OLE32 COM Helpers (Zero ole32.dll / combase.dll at process boot!)
+// =========================================================================
+typedef HRESULT (WINAPI *PFN_CoInitializeEx)(LPVOID, DWORD);
+typedef void    (WINAPI *PFN_CoUninitialize)(void);
+typedef HRESULT (WINAPI *PFN_CoCreateInstance)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *);
+typedef void    (WINAPI *PFN_CoTaskMemFree)(LPVOID);
+typedef HRESULT (WINAPI *PFN_PropVariantClear)(PROPVARIANT *);
+
+static PFN_CoInitializeEx   g_pCoInit = NULL;
+static PFN_CoUninitialize   g_pCoUninit = NULL;
+static PFN_CoCreateInstance g_pCoCreate = NULL;
+static PFN_CoTaskMemFree    g_pCoFree = NULL;
+static PFN_PropVariantClear g_pPvClear = NULL;
+static volatile LONG        g_ole_init = 0;
+
+static void ensure_ole32_procs(void) {
+    if (InterlockedCompareExchange(&g_ole_init, 0, 0) == 2) return;
+    if (InterlockedCompareExchange(&g_ole_init, 1, 0) == 0) {
+        HMODULE h = LoadLibraryW(L"ole32.dll");
+        if (h) {
+            g_pCoInit   = (PFN_CoInitializeEx)GetProcAddress(h, "CoInitializeEx");
+            g_pCoUninit = (PFN_CoUninitialize)GetProcAddress(h, "CoUninitialize");
+            g_pCoCreate = (PFN_CoCreateInstance)GetProcAddress(h, "CoCreateInstance");
+            g_pCoFree   = (PFN_CoTaskMemFree)GetProcAddress(h, "CoTaskMemFree");
+            g_pPvClear  = (PFN_PropVariantClear)GetProcAddress(h, "PropVariantClear");
+        }
+        InterlockedExchange(&g_ole_init, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_ole_init, 2, 2) != 2) Sleep(0);
+    }
+}
+
+HRESULT giga_co_init(LPVOID pvReserved, DWORD dwCoInit) {
+    ensure_ole32_procs();
+    return g_pCoInit ? g_pCoInit(pvReserved, dwCoInit) : E_FAIL;
+}
+void giga_co_uninit(void) {
+    if (g_pCoUninit) g_pCoUninit();
+}
+HRESULT giga_co_create(const void *rclsid, void *pUnkOuter, DWORD dwClsContext, const void *riid, void **ppv) {
+    ensure_ole32_procs();
+    return g_pCoCreate ? g_pCoCreate((REFCLSID)rclsid, (LPUNKNOWN)pUnkOuter, dwClsContext, (REFIID)riid, ppv) : E_FAIL;
+}
+void giga_co_free(LPVOID pv) {
+    if (g_pCoFree) g_pCoFree(pv);
+}
+HRESULT giga_propvariant_clear(void *pvar) {
+    ensure_ole32_procs();
+    return g_pPvClear ? g_pPvClear((PROPVARIANT *)pvar) : S_OK;
+}
+
+#define CoInitializeEx(a, b)           giga_co_init((a), (b))
+#define CoUninitialize()               giga_co_uninit()
+#define CoCreateInstance(a,b,c,d,e)    giga_co_create((a), (b), (c), (d), (e))
+#define CoTaskMemFree(a)               giga_co_free((a))
+#define PropVariantClear(a)            giga_propvariant_clear((a))
+
+// =========================================================================
 // Explicit GUIDs & PROPERTYKEYs (Zero unresolved SDK symbol surprises!)
 // =========================================================================
 static const CLSID G_CLSID_MMDeviceEnumerator = {

@@ -45,8 +45,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "blood build apps/gigaui failed" }
     }
 
-    & (Join-Path $gigaDir "embed-icon.ps1") -ExePath (Join-Path $gigaDist "Giga.exe") -IcoPath (Join-Path $gigaDir "assets\giga.ico")
-    & (Join-Path $gigaDir "embed-icon.ps1") -ExePath (Join-Path $gigaDist "GigaUI.exe") -IcoPath (Join-Path $gigaDir "assets\giga.ico")
+    & (Join-Path $gigaDir "embed-icon.ps1") -ExePath (Join-Path $gigaDist "Giga.exe") -IcoPath (Join-Path $gigaDir "assets\giga.ico") -SetGuiSubsystem
+    & (Join-Path $gigaDir "embed-icon.ps1") -ExePath (Join-Path $gigaDist "GigaUI.exe") -IcoPath (Join-Path $gigaDir "assets\giga.ico") -SetGuiSubsystem
 
     $env:BLOOD_CPU = $prevBloodCpu
 } finally {

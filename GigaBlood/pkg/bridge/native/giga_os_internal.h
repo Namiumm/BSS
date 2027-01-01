@@ -361,4 +361,13 @@ HANDLE   giga_avrt_enter(const wchar_t *task_name, DWORD *task_idx);
 void     giga_avrt_set_critical(HANDLE h);
 void     giga_avrt_leave(HANDLE h);
 
+// Lazy-loaded OLE32 COM & WINMM timer helpers (zero ole32.dll / winmm.dll at process load!)
+HRESULT  giga_co_init(LPVOID pvReserved, DWORD dwCoInit);
+void     giga_co_uninit(void);
+HRESULT  giga_co_create(const void *rclsid, void *pUnkOuter, DWORD dwClsContext, const void *riid, void **ppv);
+void     giga_co_free(LPVOID pv);
+HRESULT  giga_propvariant_clear(void *pvar);
+void     giga_timer_1ms_begin(void);
+void     giga_timer_1ms_end(void);
+
 #endif // GIGA_OS_INTERNAL_H

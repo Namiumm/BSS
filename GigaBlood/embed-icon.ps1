@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$ExePath,
-    [Parameter(Mandatory=$true)][string]$IcoPath
+    [Parameter(Mandatory=$true)][string]$IcoPath,
+    [switch]$SetGuiSubsystem
 )
 $ErrorActionPreference = 'Stop'
 
@@ -65,3 +66,20 @@ public static class PeIconEmbedder {
 
 [PeIconEmbedder]::Embed($ExePath, $IcoPath)
 Write-Host "Embedded dripping-blood Gigachad icon into $ExePath"
+
+if ($SetGuiSubsystem) {
+    $bytes = [System.IO.File]::ReadAllBytes($ExePath)
+    $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+    # PE32+ OptionalHeader Subsystem field is at peOff + 4 (sig) + 20 (COFF) + 68 (Subsystem)
+    $subOff = $peOff + 24 + 68
+    $cur = [BitConverter]::ToUInt16($bytes, $subOff)
+    if ($cur -eq 3) {
+        $bytes[$subOff]     = 2
+        $bytes[$subOff + 1] = 0
+        # Clear optional header CheckSum (peOff + 24 + 64) so Windows never rejects stale checksum
+        $chkOff = $peOff + 24 + 64
+        $bytes[$chkOff] = 0; $bytes[$chkOff + 1] = 0; $bytes[$chkOff + 2] = 0; $bytes[$chkOff + 3] = 0
+        [System.IO.File]::WriteAllBytes($ExePath, $bytes)
+        Write-Host "Patched PE Subsystem CUI(3) -> GUI(2) on $ExePath (zero conhost.exe spawn!)"
+    }
+}

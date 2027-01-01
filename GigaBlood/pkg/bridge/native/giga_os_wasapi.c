@@ -21,6 +21,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// Route COM calls through lazy-loaded ole32.dll helpers (zero ole32.dll at process boot!)
+#define CoInitializeEx(a, b)           giga_co_init((a), (b))
+#define CoUninitialize()               giga_co_uninit()
+#define CoCreateInstance(a,b,c,d,e)    giga_co_create((a), (b), (c), (d), (e))
+#define CoTaskMemFree(a)               giga_co_free((a))
+
 // =========================================================================
 // Explicit GUIDs for C11 COM (Zero missing SDK GUID symbols!)
 // =========================================================================
@@ -172,6 +178,7 @@ void giga_os_rt_enter(int32_t sample_rate, int32_t buffer_frames) {
     InterlockedExchange(&g_rt_xruns, 0);
 
     DWORD task_idx = 0;
+    giga_timer_1ms_begin();
     g_rt_mmcss = giga_avrt_enter(L"Pro Audio", &task_idx);
     if (g_rt_mmcss) giga_avrt_set_critical(g_rt_mmcss);
 
@@ -182,6 +189,7 @@ void giga_os_rt_enter(int32_t sample_rate, int32_t buffer_frames) {
 void giga_os_rt_leave(void) {
     if (g_rt_timer) { CloseHandle(g_rt_timer); g_rt_timer = NULL; }
     if (g_rt_mmcss) { giga_avrt_leave(g_rt_mmcss); g_rt_mmcss = NULL; }
+    giga_timer_1ms_end();
 }
 
 uint32_t giga_os_rt_wait_tick(int32_t is_active) {
