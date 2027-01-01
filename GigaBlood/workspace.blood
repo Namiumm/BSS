@@ -1,0 +1,12 @@
+/// GigaBlood — Native Blood v0.0.28 rewrite of Giga (Bettter Sound System).
+/// Real-time AVX2/SIMD DSP core, headless background audio daemon + CLI, and native GPU mixer UI.
+Workspace {
+    toolchain: "0.0.28"
+    members: [
+        "pkg/core",
+        "pkg/model",
+        "pkg/bridge",
+        "apps/giga",
+        "apps/gigaui",
+    ]
+}

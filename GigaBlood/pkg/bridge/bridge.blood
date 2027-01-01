@@ -1,0 +1,409 @@
+/// Typed Blood v0.0.28 wrapper over the zero-dependency Win32/AudioEngine C11 bridge.
+namespace giga_bridge
+
+pub const TRAY_EVENT_NONE: i32 = 0
+pub const TRAY_EVENT_SHOW_UI: i32 = 1
+pub const TRAY_EVENT_TOGGLE_MIC: i32 = 2
+pub const TRAY_EVENT_STOP_SOUNDS: i32 = 3
+pub const TRAY_EVENT_EXIT: i32 = 4
+pub const TRAY_EVENT_IPC_READY: i32 = 5
+
+pub const REPLY_LIVE_SNAPSHOT: i32 = 0
+pub const REPLY_STATUS: i32 = 1
+pub const REPLY_DEVICES: i32 = 2
+pub const REPLY_SESSIONS: i32 = 3
+pub const REPLY_CH_METERS: i32 = 4
+pub const REPLY_MIX_METERS: i32 = 5
+pub const REPLY_PAD_STATES: i32 = 6
+pub const REPLY_LEGACY_DEVICES: i32 = 7
+pub const REPLY_LEGACY_TELEMETRY: i32 = 8
+pub const REPLY_LEGACY_STATS: i32 = 9
+pub const REPLY_LIVE_SNAPSHOT_FULL: i32 = 10
+pub const REPLY_LIVE_BIN: i32 = 11
+pub const REPLY_STATUS_BIN: i32 = 12
+
+pub extern service NativeWin {
+    fn eng_load() -> i32 = "giga_eng_load"
+    fn eng_is_loaded() -> i32 = "giga_eng_is_loaded"
+    fn eng_init(sr: i32, bf: i32) -> i32 = "giga_eng_init"
+    fn eng_shutdown() = "giga_eng_shutdown"
+    fn eng_get_telemetry_json(@ptr mut out: [u8], cap: u64) -> i32 = "giga_eng_get_telemetry_json"
+    fn eng_enum_devices_json(@ptr mut out: [u8], cap: u64) -> i32 = "giga_eng_enum_devices_json"
+    fn eng_enum_sessions_json(@ptr mut out: [u8], cap: u64) -> i32 = "giga_eng_enum_sessions_json"
+    fn eng_build_ipc_reply_json(kind: i32, @ptr mut out: [u8], cap: u64) -> i32 = "giga_eng_build_ipc_reply_json"
+    fn eng_channel_upsert(
+        ch_id: i32,
+        source_type: i32,
+        @ptr dev_id: [u8],
+        dev_len: u64,
+        @ptr procs: [u8],
+        procs_len: u64,
+        vol: f32,
+        muted: i32,
+    ) -> i32 = "giga_eng_channel_upsert"
+    fn eng_channel_remove(ch_id: i32) -> i32 = "giga_eng_channel_remove"
+    fn eng_channel_set_volume(ch_id: i32, vol: f32, muted: i32) -> i32 = "giga_eng_channel_set_volume"
+    fn eng_channel_set_dsp_packed(
+        ch_id: i32,
+        @ptr flags: [i32],
+        flags_len: u64,
+        @ptr floats: [f32],
+        floats_len: u64,
+        @ptr eq_ints: [i32],
+        eq_ints_len: u64,
+        @ptr eq_floats: [f32],
+        eq_floats_len: u64,
+    ) -> i32 = "giga_eng_channel_set_dsp_packed"
+    fn eng_mix_upsert(mix_id: i32, vol: f32, muted: i32, @ptr outs: [u8], outs_len: u64) -> i32 = "giga_eng_mix_upsert"
+    fn eng_mix_remove(mix_id: i32) -> i32 = "giga_eng_mix_remove"
+    fn eng_set_monitor_routing(mix_id: i32, @ptr dev_id: [u8], dev_len: u64, vol: f32, muted: i32) -> i32 = "giga_eng_set_monitor_routing"
+    fn eng_matrix_set_cell(ch_id: i32, mix_id: i32, routed: i32, vol: f32, muted: i32) -> i32 = "giga_eng_matrix_set_cell"
+    fn eng_get_channel_meters_json(@ptr mut out: [u8], cap: u64) -> i32 = "giga_eng_get_channel_meters_json"
+    fn eng_get_mix_meters_json(@ptr mut out: [u8], cap: u64) -> i32 = "giga_eng_get_mix_meters_json"
+    fn eng_get_spectrum(ch_id: i32, @ptr mut out_bins: [f32], cap: u64) -> i32 = "giga_eng_get_spectrum"
+    fn eng_usb_mic_driver_available() -> i32 = "giga_eng_usb_mic_driver_available"
+    fn eng_usb_mic_enable(mix_id: i32, @ptr name: [u8], len: u64) -> i32 = "giga_eng_usb_mic_enable"
+    fn eng_usb_mic_disable(mix_id: i32) -> i32 = "giga_eng_usb_mic_disable"
+    fn eng_usb_mic_active_count() -> i32 = "giga_eng_usb_mic_active_count"
+    fn eng_usb_ch_enable(ch_id: i32, @ptr name: [u8], len: u64) -> i32 = "giga_eng_usb_ch_enable"
+    fn eng_usb_ch_disable(ch_id: i32) -> i32 = "giga_eng_usb_ch_disable"
+    fn eng_usb_ch_active_count() -> i32 = "giga_eng_usb_ch_active_count"
+    fn eng_set_silent_sink(@ptr dev_id: [u8], len: u64) -> i32 = "giga_eng_set_silent_sink"
+    fn eng_restore_routes() -> i32 = "giga_eng_restore_routes"
+    fn eng_set_sidetone_muted(@ptr dev_id: [u8], len: u64, muted: i32) -> i32 = "giga_eng_set_sidetone_muted"
+    fn eng_device_change_seq() -> u64 = "giga_eng_device_change_seq"
+    fn eng_is_idle_for_trim(min_ms: i32) -> i32 = "giga_eng_is_idle_for_trim"
+    fn eng_invalidate_device_cache() = "giga_eng_invalidate_device_cache"
+    fn eng_soundboard_load(pad_id: i32, @ptr path: [u8], len: u64, vol: f32, mode: i32, ts: f32, te: f32, fi: f32, fo: f32) -> i32 = "giga_eng_soundboard_load"
+    fn eng_soundboard_trigger(pad_id: i32) -> i32 = "giga_eng_soundboard_trigger"
+    fn eng_soundboard_stop(pad_id: i32) -> i32 = "giga_eng_soundboard_stop"
+    fn eng_soundboard_stop_all() = "giga_eng_soundboard_stop_all"
+    fn eng_soundboard_states_json(@ptr mut out: [u8], cap: u64) -> i32 = "giga_eng_soundboard_states_json"
+
+    fn ipc_server_start() -> i32 = "giga_ipc_server_start"
+    fn ipc_server_stop() = "giga_ipc_server_stop"
+    fn ipc_server_poll(@ptr mut out_req: [u8], cap: u64) -> i32 = "giga_ipc_server_poll"
+    fn ipc_server_reply(@ptr resp: [u8], len: u64) -> i32 = "giga_ipc_server_reply"
+    fn ipc_client_call(@ptr req: [u8], req_len: u64, @ptr mut out_resp: [u8], resp_cap: u64, timeout_ms: i32) -> i32 = "giga_ipc_client_call"
+
+    fn win_try_acquire_mutex(@ptr name: [u8], len: u64) -> i32 = "giga_win_try_acquire_mutex"
+    fn win_boost_priority_high() = "giga_win_boost_priority_high"
+    fn win_rt_shutdown() = "giga_win_rt_shutdown"
+    fn win_is_ui_visible() -> i32 = "giga_win_is_ui_visible"
+    fn win_trim_working_set() = "giga_win_trim_working_set"
+    fn win_init_console_utf8() = "giga_win_init_console_utf8"
+    fn win_apply_app_icon() -> i32 = "giga_win_apply_app_icon"
+    fn win_get_pid() -> u32 = "giga_win_get_pid"
+    fn win_get_memory_mb() -> f64 = "giga_win_get_memory_mb"
+    fn win_get_cpu_percent() -> f32 = "giga_win_get_cpu_percent"
+    fn win_tray_start() -> i32 = "giga_win_tray_start"
+    fn win_tray_stop() = "giga_win_tray_stop"
+    fn win_tray_poll_event(timeout_ms: i32) -> i32 = "giga_win_tray_poll_event"
+    fn win_register_hotkey(id: i32, @ptr combo: [u8], len: u64) -> i32 = "giga_win_register_hotkey"
+    fn win_clear_hotkeys() = "giga_win_clear_hotkeys"
+    fn win_launch_sibling(@ptr exe: [u8], exe_len: u64, @ptr args: [u8], args_len: u64) -> i32 = "giga_win_launch_sibling"
+    fn win_set_startup(enabled: i32, minimized: i32) -> i32 = "giga_win_set_startup"
+    fn win_sleep_ms(ms: i32) = "giga_win_sleep_ms"
+    fn win_pick_audio_file(@ptr mut out: [u8], cap: u64) -> i32 = "giga_win_pick_audio_file"
+}
+
+priv fn bytes_slice_to_str(buf: [u8], n: i32) -> str {
+    if n <= 0 { return "" }
+    let s: Option<str> = try std.text.from_utf8_slice(buf[0u64..n.to_u64()])
+    s ?? ""
+}
+
+pub fn load_engine() -> bool needs { NativeWin } {
+    NativeWin.eng_load() != 0
+}
+
+pub fn engine_loaded() -> bool needs { NativeWin } {
+    NativeWin.eng_is_loaded() != 0
+}
+
+pub fn engine_init(sample_rate: i32, buffer_frames: i32) -> i32 needs { NativeWin } {
+    NativeWin.eng_init(sample_rate, buffer_frames)
+}
+
+pub fn engine_shutdown() needs { NativeWin } {
+    NativeWin.eng_shutdown()
+}
+
+/// Direct zero-re-encode JSON reply builder into caller's reusable buffer (zero heap alloc!).
+pub fn reply_direct_ipc(kind: i32, mut scratch: [u8]) -> bool needs { NativeWin } {
+    let n = NativeWin.eng_build_ipc_reply_json(kind, mut scratch, scratch.len())
+    if n <= 0 { return false }
+    NativeWin.ipc_server_reply(scratch, n.to_u64()) != 0
+}
+
+pub fn get_telemetry() -> giga_model.EngineTelemetry needs { NativeWin } {
+    let buf: [u8; 2048] = [0u8; 2048]
+    let n = NativeWin.eng_get_telemetry_json(mut buf, 2048u64)
+    let txt = bytes_slice_to_str(buf, n)
+    let dec: Option<giga_model.EngineTelemetry> = try std.json.decode<giga_model.EngineTelemetry>(txt)
+    dec ?? giga_model.EngineTelemetry {}
+}
+
+pub fn enum_devices() -> Vec<giga_model.AudioDeviceInfo> needs { NativeWin } {
+    let buf = Vec.filled<u8>(16384, 0u8)
+    let n = NativeWin.eng_enum_devices_json(mut buf, 16384u64)
+    let txt = bytes_slice_to_str(buf, n)
+    let dec: Option<Vec<giga_model.AudioDeviceInfo>> = try std.json.decode<Vec<giga_model.AudioDeviceInfo>>(txt)
+    dec ?? []
+}
+
+pub fn enum_sessions() -> Vec<giga_model.AudioSessionInfo> needs { NativeWin } {
+    let buf = Vec.filled<u8>(16384, 0u8)
+    let n = NativeWin.eng_enum_sessions_json(mut buf, 16384u64)
+    let txt = bytes_slice_to_str(buf, n)
+    let dec: Option<Vec<giga_model.AudioSessionInfo>> = try std.json.decode<Vec<giga_model.AudioSessionInfo>>(txt)
+    dec ?? []
+}
+
+pub fn get_channel_meters() -> Vec<giga_model.ChannelMeterInfo> needs { NativeWin } {
+    let buf = Vec.filled<u8>(8192, 0u8)
+    let n = NativeWin.eng_get_channel_meters_json(mut buf, 8192u64)
+    let txt = bytes_slice_to_str(buf, n)
+    let dec: Option<Vec<giga_model.ChannelMeterInfo>> = try std.json.decode<Vec<giga_model.ChannelMeterInfo>>(txt)
+    dec ?? []
+}
+
+pub fn get_mix_meters() -> Vec<giga_model.MixMeterInfo> needs { NativeWin } {
+    let buf = Vec.filled<u8>(2048, 0u8)
+    let n = NativeWin.eng_get_mix_meters_json(mut buf, 2048u64)
+    let txt = bytes_slice_to_str(buf, n)
+    let dec: Option<Vec<giga_model.MixMeterInfo>> = try std.json.decode<Vec<giga_model.MixMeterInfo>>(txt)
+    dec ?? []
+}
+
+pub fn get_spectrum(ch_id: i32, bins: u64) -> Vec<f32> needs { NativeWin } {
+    let cap = if bins == 0 { 64u64 } else if bins > 256 { 256u64 } else { bins }
+    let buf = Vec.filled<f32>(cap, -90.0)
+    let _ = NativeWin.eng_get_spectrum(ch_id, mut buf, cap)
+    buf
+}
+
+pub fn get_soundboard_states() -> Vec<giga_model.PadStateInfo> needs { NativeWin } {
+    let buf = Vec.filled<u8>(4096, 0u8)
+    let n = NativeWin.eng_soundboard_states_json(mut buf, 4096u64)
+    let txt = bytes_slice_to_str(buf, n)
+    let dec: Option<Vec<giga_model.PadStateInfo>> = try std.json.decode<Vec<giga_model.PadStateInfo>>(txt)
+    dec ?? []
+}
+
+pub fn push_channel(ch: giga_model.ChannelModel) -> i32 needs { NativeWin } {
+    let dev_b = std.bytes.of_str(ch.device_id)
+    let procs_s = std.text.join(ch.process_names, ";")
+    let procs_b = std.bytes.of_str(procs_s)
+    NativeWin.eng_channel_upsert(
+        ch.id,
+        ch.source_type,
+        dev_b,
+        dev_b.len(),
+        procs_b,
+        procs_b.len(),
+        ch.master_volume,
+        if ch.muted { 1 } else { 0 },
+    )
+}
+
+pub fn push_channel_dsp(ch_id: i32, d: giga_model.DspConfigModel) -> i32 needs { NativeWin } {
+    let flags: [i32; 12] = [
+        if d.master_bypass { 1 } else { 0 },
+        if d.gain_enabled { 1 } else { 0 },
+        if d.mono_downmix { 1 } else { 0 },
+        if d.noise_supp_enabled { 1 } else { 0 },
+        if d.gate_enabled { 1 } else { 0 },
+        if d.eq_enabled { 1 } else { 0 },
+        if d.comp_enabled { 1 } else { 0 },
+        if d.comp_auto_makeup { 1 } else { 0 },
+        if d.de_esser_enabled { 1 } else { 0 },
+        if d.de_esser_split_band { 1 } else { 0 },
+        if d.de_esser_listen { 1 } else { 0 },
+        if d.limiter_enabled { 1 } else { 0 },
+    ]
+    let floats: [f32; 25] = [
+        d.gain_db, d.pan, d.high_pass_hz, d.noise_strength,
+        d.gate_threshold_db, d.gate_attack_ms, d.gate_hold_ms, d.gate_release_ms, d.gate_range_db,
+        d.comp_threshold_db, d.comp_ratio, d.comp_attack_ms, d.comp_release_ms, d.comp_makeup_db,
+        d.comp_knee_db, d.comp_sc_hpf_hz, d.comp_mix, d.comp_lookahead_ms,
+        d.de_esser_freq_hz, d.de_esser_thresh_db, d.de_esser_amount, d.de_esser_range_db, d.de_esser_bandwidth_q,
+        d.limiter_ceiling_db, d.limiter_release_ms,
+    ]
+    let eq_ints: [i32; 16] = [0; 16]
+    let eq_floats: [f32; 24] = [0.0; 24]
+    for i in 0u64..8u64 {
+        if i < d.eq_bands.len() {
+            let b = d.eq_bands[i]
+            eq_ints[i * 2] = if b.enabled { 1 } else { 0 }
+            eq_ints[i * 2 + 1] = b.filter_type
+            eq_floats[i * 3] = b.frequency_hz
+            eq_floats[i * 3 + 1] = b.gain_db
+            eq_floats[i * 3 + 2] = b.q
+        } else {
+            eq_ints[i * 2] = 0
+            eq_ints[i * 2 + 1] = 1
+            eq_floats[i * 3] = 1000.0
+            eq_floats[i * 3 + 1] = 0.0
+            eq_floats[i * 3 + 2] = 1.0
+        }
+    }
+    NativeWin.eng_channel_set_dsp_packed(
+        ch_id,
+        flags, 12u64,
+        floats, 25u64,
+        eq_ints, 16u64,
+        eq_floats, 24u64,
+    )
+}
+
+pub fn push_mix(m: giga_model.MixModel) -> i32 needs { NativeWin } {
+    let outs_s = std.text.join(m.output_device_ids, ";")
+    let outs_b = std.bytes.of_str(outs_s)
+    NativeWin.eng_mix_upsert(m.id, m.master_volume, if m.muted { 1 } else { 0 }, outs_b, outs_b.len())
+}
+
+pub fn push_monitor(mix_id: i32, dev_id: str, vol: f32, muted: bool) -> i32 needs { NativeWin } {
+    let b = std.bytes.of_str(dev_id)
+    NativeWin.eng_set_monitor_routing(mix_id, b, b.len(), vol, if muted { 1 } else { 0 })
+}
+
+pub fn push_cell(c: giga_model.MatrixCellModel) -> i32 needs { NativeWin } {
+    NativeWin.eng_matrix_set_cell(
+        c.channel_id,
+        c.mix_id,
+        if c.routed { 1 } else { 0 },
+        c.volume,
+        if c.muted { 1 } else { 0 },
+    )
+}
+
+pub fn push_all_routing(cfg: giga_model.MixerConfig) needs { NativeWin } {
+    if !cfg.settings.silent_sink_device_id.is_empty() {
+        let sb = std.bytes.of_str(cfg.settings.silent_sink_device_id)
+        let _ = NativeWin.eng_set_silent_sink(sb, sb.len())
+    }
+    for i in 0u64..cfg.channels.len() {
+        let _ = push_channel(cfg.channels[i])
+        let _ = push_channel_dsp(cfg.channels[i].id, cfg.channels[i].dsp)
+    }
+    for i in 0u64..cfg.mixes.len() {
+        let _ = push_mix(cfg.mixes[i])
+    }
+    for i in 0u64..cfg.cells.len() {
+        let _ = push_cell(cfg.cells[i])
+    }
+    let _ = push_monitor(cfg.monitor_mix_id, cfg.monitor_device_id, cfg.monitor_volume, cfg.monitor_muted)
+}
+
+pub fn sync_soundboard_pads(cfg: giga_model.MixerConfig) needs { NativeWin } {
+    for i in 0u64..cfg.sound_pads.len() {
+        if !cfg.sound_pads[i].file_path.is_empty() {
+            let pb = std.bytes.of_str(cfg.sound_pads[i].file_path)
+            let _ = NativeWin.eng_soundboard_load(
+                cfg.sound_pads[i].id, pb, pb.len(), cfg.sound_pads[i].volume, cfg.sound_pads[i].play_mode,
+                cfg.sound_pads[i].trim_start_sec, cfg.sound_pads[i].trim_end_sec,
+                cfg.sound_pads[i].fade_in_sec, cfg.sound_pads[i].fade_out_sec,
+            )
+        }
+    }
+}
+
+pub fn pick_audio_file() -> Option<str> needs { NativeWin } {
+    let buf: [u8; 2048] = [0u8; 2048]
+    let n = NativeWin.win_pick_audio_file(mut buf, 2048u64)
+    if n <= 0 { return .None }
+    let s = bytes_slice_to_str(buf, n)
+    if s.is_empty() { .None } else { .Some(s) }
+}
+
+pub fn sync_secondary_assets(cfg: giga_model.MixerConfig) needs { NativeWin } {
+    let usb_ok = NativeWin.eng_usb_mic_driver_available() != 0
+    if usb_ok {
+        for i in 0u64..cfg.channels.len() {
+            let st = cfg.channels[i].source_type
+            if st == 0 || st == 2 || st == 4 {
+                let nb = std.bytes.of_str(cfg.channels[i].name)
+                let _ = NativeWin.eng_usb_ch_enable(cfg.channels[i].id, nb, nb.len())
+            }
+        }
+        for i in 0u64..cfg.mixes.len() {
+            if cfg.mixes[i].use_usb_virtual_mic {
+                let nb = std.bytes.of_str(cfg.mixes[i].name)
+                let _ = NativeWin.eng_usb_mic_enable(cfg.mixes[i].id, nb, nb.len())
+            }
+        }
+    }
+    sync_soundboard_pads(cfg)
+    if cfg.settings.auto_mute_hardware_sidetone && !cfg.monitor_device_id.is_empty() {
+        let mb = std.bytes.of_str(cfg.monitor_device_id)
+        let _ = NativeWin.eng_set_sidetone_muted(mb, mb.len(), 1)
+    }
+}
+
+/// Zero-alloc raw IPC client call using static request bytes + caller-supplied receive buffer.
+pub fn ipc_call_raw_buf(req_bytes: [u8], mut rx_buf: [u8], timeout_ms: i32) -> i32 needs { NativeWin } {
+    NativeWin.ipc_client_call(req_bytes, req_bytes.len(), mut rx_buf, rx_buf.len(), timeout_ms)
+}
+
+/// Fast IPC client call using caller-supplied reusable receive buffer (zero 128 KB alloc per poll!).
+pub fn ipc_call_buf(req: giga_model.IpcEnvelope, mut rx_buf: [u8], timeout_ms: i32) -> Option<giga_model.IpcReply> needs { NativeWin } {
+    let raw = std.json.encode<giga_model.IpcEnvelope>(req)
+    let req_b = std.bytes.of_str(raw)
+    let n = NativeWin.ipc_client_call(req_b, req_b.len(), mut rx_buf, rx_buf.len(), timeout_ms)
+    if n <= 0 { return .None }
+    let txt = bytes_slice_to_str(rx_buf, n)
+    let dec: Option<giga_model.IpcReply> = try std.json.decode<giga_model.IpcReply>(txt)
+    dec
+}
+
+pub fn ipc_call(req: giga_model.IpcEnvelope, timeout_ms: i32) -> Option<giga_model.IpcReply> needs { NativeWin } {
+    let resp_b = Vec.filled<u8>(16384, 0u8)
+    ipc_call_buf(req, mut resp_b, timeout_ms)
+}
+
+/// Zero-alloc raw byte poll: returns byte count (0 if no pending request).
+pub fn ipc_poll_bytes_len(mut buf: [u8]) -> i32 needs { NativeWin } {
+    NativeWin.ipc_server_poll(mut buf, buf.len())
+}
+
+/// Zero-alloc UTF-8 slice decode helper for caller-polled raw IPC bytes.
+pub fn ipc_bytes_to_str(buf: [u8], n: i32) -> str {
+    bytes_slice_to_str(buf, n)
+}
+
+pub fn ipc_send_raw(raw: str) -> bool needs { NativeWin } {
+    let b = std.bytes.of_str(raw)
+    NativeWin.ipc_server_reply(b, b.len()) != 0
+}
+
+pub fn try_acquire_mutex(name: str) -> bool needs { NativeWin } {
+    let b = std.bytes.of_str(name)
+    NativeWin.win_try_acquire_mutex(b, b.len()) != 0
+}
+
+pub fn register_hotkeys(bindings: Vec<giga_model.HotkeyBinding>) needs { NativeWin } {
+    NativeWin.win_clear_hotkeys()
+    for i in 0u64..bindings.len() {
+        let cb = std.bytes.of_str(bindings[i].combo)
+        let _ = NativeWin.win_register_hotkey(bindings[i].hotkey_id, cb, cb.len())
+    }
+}
+
+pub fn launch_sibling(exe_name: str, args: str) -> bool needs { NativeWin } {
+    let eb = std.bytes.of_str(exe_name)
+    let ab = std.bytes.of_str(args)
+    NativeWin.win_launch_sibling(eb, eb.len(), ab, ab.len()) != 0
+}
+
+pub fn collect_daemon_stats() -> giga_model.DaemonStats needs { NativeWin } {
+    giga_model.DaemonStats {
+        pid: NativeWin.win_get_pid(),
+        memory_mb: NativeWin.win_get_memory_mb(),
+        cpu_percent: NativeWin.win_get_cpu_percent(),
+        engine_loaded: engine_loaded(),
+        usb_driver_ok: NativeWin.eng_usb_mic_driver_available() != 0,
+        active_usb_mics: NativeWin.eng_usb_mic_active_count(),
+        active_usb_channels: NativeWin.eng_usb_ch_active_count(),
+    }
+}

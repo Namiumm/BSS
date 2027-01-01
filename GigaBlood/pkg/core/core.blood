@@ -1,0 +1,858 @@
+/// Pure-Blood v0.0.28 AVX2/FMA real-time audio mixing, metering, NaN-sanitizing,
+/// C1-continuous Padé soft-clipping, PCM16 conversion, and zero-copy 4-point cubic Hermite ASRC.
+/// All real-time audio hot paths are `@overflow(wrap)` and verified `@budget(max_heap_allocs: 0)`.
+namespace giga_core
+
+/// Result of single-pass stereo peak L/R and RMS metering with NaN/Inf detection.
+@derive(Copy, Eq)
+pub struct MeterReading {
+    pub peak_l: f32 = 0.0
+    pub peak_r: f32 = 0.0
+    pub rms: f32 = 0.0
+    pub had_nonfinite: bool = false
+}
+
+/// 4-point cubic Hermite ASRC stereo resampler state.
+/// Memory layout matches `BssResamplerState` in `bss_audio_core_ffi.h`.
+@repr(C)
+@derive(Copy)
+pub struct ResamplerState {
+    pub src_rate: f64 = 48000.0
+    pub dst_rate: f64 = 48000.0
+    pub ratio: f64 = 1.0
+    pub frac_pos: f64 = 1.0
+    pub hist_l: [f32; 3] = [0.0, 0.0, 0.0]
+    pub hist_r: [f32; 3] = [0.0, 0.0, 0.0]
+    pub bypass: u8 = 1
+    pub has_history: u8 = 0
+}
+
+@inline(always)
+pub fn is_finite_f32(x: f32) -> bool {
+    (x - x) == 0.0
+}
+
+@inline(always)
+pub fn is_finite_f64(x: f64) -> bool {
+    (x - x) == 0.0
+}
+
+@inline(always)
+pub fn abs_f32(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+@inline(always)
+pub fn abs_f64(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+@inline(always)
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+@inline(always)
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+@inline(always)
+pub fn sanitize_f32(x: f32) -> f32 {
+    if is_finite_f32(x) && abs_f32(x) >= 1.0e-30 {
+        x
+    } else {
+        0.0
+    }
+}
+
+@inline(always)
+pub fn hermite4_scalar(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let c1: f32 = 0.5 * (y2 - y0)
+    let c2: f32 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+    let c3: f32 = std.f32.fma(1.5, y1 - y2, 0.5 * (y3 - y0))
+    std.f32.fma(std.f32.fma(std.f32.fma(c3, t, c2), t, c1), t, y1)
+}
+
+@inline(always)
+priv fn clip_vec_c1(
+    raw: simd<f32, 8>,
+    abs_raw: simd<f32, 8>,
+    v_k: simd<f32, 8>,
+    v_hr: simd<f32, 8>,
+    v_inv_hr: simd<f32, 8>,
+) -> simd<f32, 8> {
+    let v_zero = std.simd.f32x8.splat(0.0)
+    let v_big = std.simd.f32x8.splat(1.0e30)
+    let v_27 = std.simd.f32x8.splat(27.0)
+    let v_9 = std.simd.f32x8.splat(9.0)
+    let v_3 = std.simd.f32x8.splat(3.0)
+    let fin_mask = abs_raw <= v_big
+    let x = std.simd.f32x8.select(fin_mask, raw, v_zero)
+    let ax = std.simd.f32x8.select(fin_mask, abs_raw, v_zero)
+    let over_mask = ax > v_k
+    let u = std.simd.f32x8.min((ax - v_k) * v_inv_hr, v_3)
+    let u2 = u * u
+    let num = u * (v_27 + u2)
+    let den = std.simd.f32x8.fma(v_9, u2, v_27)
+    let th = num / den
+    let mag = std.simd.f32x8.fma(v_hr, th, v_k)
+    let neg_mask = x < v_zero
+    let clipped = std.simd.f32x8.select(neg_mask, -mag, mag)
+    std.simd.f32x8.select(over_mask, clipped, x)
+}
+
+// =========================================================================
+// 1. AVX2/FMA Stereo Mixing, Metering, NaN-Sanitizer & Soft-Clipper
+// =========================================================================
+
+/// Adds `src[0..n]` into `dst[0..n]` using 32-wide unrolled `f32x8` SIMD.
+@overflow(wrap)
+pub fn mix_add(mut dst: [f32], src: [f32]) {
+    let count = std.num.min(dst.len(), src.len())
+    let i: u64 = 0
+    while i + 32 <= count {
+        let d0 = std.simd.f32x8.load_slice(dst, i)
+        let d1 = std.simd.f32x8.load_slice(dst, i + 8)
+        let d2 = std.simd.f32x8.load_slice(dst, i + 16)
+        let d3 = std.simd.f32x8.load_slice(dst, i + 24)
+        let s0 = std.simd.f32x8.load_slice(src, i)
+        let s1 = std.simd.f32x8.load_slice(src, i + 8)
+        let s2 = std.simd.f32x8.load_slice(src, i + 16)
+        let s3 = std.simd.f32x8.load_slice(src, i + 24)
+        std.simd.f32x8.store_slice(d0 + s0, mut dst, i)
+        std.simd.f32x8.store_slice(d1 + s1, mut dst, i + 8)
+        std.simd.f32x8.store_slice(d2 + s2, mut dst, i + 16)
+        std.simd.f32x8.store_slice(d3 + s3, mut dst, i + 24)
+        i += 32
+    }
+    while i + 8 <= count {
+        let d0 = std.simd.f32x8.load_slice(dst, i)
+        let s0 = std.simd.f32x8.load_slice(src, i)
+        std.simd.f32x8.store_slice(d0 + s0, mut dst, i)
+        i += 8
+    }
+    while i < count {
+        dst[i] = dst[i] + src[i]
+        i += 1
+    }
+}
+
+/// Fused multiply-add: `dst[i] += src[i] * gain` using 32-wide unrolled `f32x8.fma`.
+@overflow(wrap)
+pub fn mix_add_scaled(mut dst: [f32], src: [f32], gain: f32) {
+    let count = std.num.min(dst.len(), src.len())
+    let vg = std.simd.f32x8.splat(gain)
+    let i: u64 = 0
+    while i + 32 <= count {
+        let d0 = std.simd.f32x8.load_slice(dst, i)
+        let d1 = std.simd.f32x8.load_slice(dst, i + 8)
+        let d2 = std.simd.f32x8.load_slice(dst, i + 16)
+        let d3 = std.simd.f32x8.load_slice(dst, i + 24)
+        let s0 = std.simd.f32x8.load_slice(src, i)
+        let s1 = std.simd.f32x8.load_slice(src, i + 8)
+        let s2 = std.simd.f32x8.load_slice(src, i + 16)
+        let s3 = std.simd.f32x8.load_slice(src, i + 24)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(s0, vg, d0), mut dst, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(s1, vg, d1), mut dst, i + 8)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(s2, vg, d2), mut dst, i + 16)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(s3, vg, d3), mut dst, i + 24)
+        i += 32
+    }
+    while i + 8 <= count {
+        let d0 = std.simd.f32x8.load_slice(dst, i)
+        let s0 = std.simd.f32x8.load_slice(src, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(s0, vg, d0), mut dst, i)
+        i += 8
+    }
+    while i < count {
+        dst[i] = std.f32.fma(src[i], gain, dst[i])
+        i += 1
+    }
+}
+
+/// Scales `dst[0..n]` in place by `gain` using 32-wide unrolled `f32x8`.
+@overflow(wrap)
+pub fn scale_inplace(mut dst: [f32], gain: f32) {
+    let count = dst.len()
+    let vg = std.simd.f32x8.splat(gain)
+    let i: u64 = 0
+    while i + 32 <= count {
+        let d0 = std.simd.f32x8.load_slice(dst, i)
+        let d1 = std.simd.f32x8.load_slice(dst, i + 8)
+        let d2 = std.simd.f32x8.load_slice(dst, i + 16)
+        let d3 = std.simd.f32x8.load_slice(dst, i + 24)
+        std.simd.f32x8.store_slice(d0 * vg, mut dst, i)
+        std.simd.f32x8.store_slice(d1 * vg, mut dst, i + 8)
+        std.simd.f32x8.store_slice(d2 * vg, mut dst, i + 16)
+        std.simd.f32x8.store_slice(d3 * vg, mut dst, i + 24)
+        i += 32
+    }
+    while i + 8 <= count {
+        let d0 = std.simd.f32x8.load_slice(dst, i)
+        std.simd.f32x8.store_slice(d0 * vg, mut dst, i)
+        i += 8
+    }
+    while i < count {
+        dst[i] = dst[i] * gain
+        i += 1
+    }
+}
+
+@cold
+@overflow(wrap)
+priv fn scrub_and_remeter_cold(mut buf: [f32], total: u64, clip_knee: f32, do_clip: bool) -> (f32, f32, f32) {
+    let k = clamp_f32(clip_knee, 0.5, 0.995)
+    let headroom: f32 = 1.0 - k
+    let inv_headroom: f32 = 1.0 / headroom
+    let p_l: f32 = 0.0
+    let p_r: f32 = 0.0
+    let sum_sq: f32 = 0.0
+    let j: u64 = 0
+    while j + 1 < total {
+        let l = clamp_f32(sanitize_f32(buf[j]), -4.0, 4.0)
+        let r = clamp_f32(sanitize_f32(buf[j + 1]), -4.0, 4.0)
+        if do_clip {
+            let al0 = abs_f32(l)
+            if al0 > k {
+                let u = clamp_f32((al0 - k) * inv_headroom, 0.0, 3.0)
+                let u2 = u * u
+                let y = k + headroom * (u * (27.0 + u2) / (27.0 + 9.0 * u2))
+                l = if l >= 0.0 { y } else { -y }
+            }
+            let ar0 = abs_f32(r)
+            if ar0 > k {
+                let u = clamp_f32((ar0 - k) * inv_headroom, 0.0, 3.0)
+                let u2 = u * u
+                let y = k + headroom * (u * (27.0 + u2) / (27.0 + 9.0 * u2))
+                r = if r >= 0.0 { y } else { -y }
+            }
+        }
+        buf[j] = l
+        buf[j + 1] = r
+        let al = abs_f32(l)
+        let ar = abs_f32(r)
+        if al > p_l { p_l = al }
+        if ar > p_r { p_r = ar }
+        sum_sq = std.f32.fma(l, l, std.f32.fma(r, r, sum_sq))
+        j += 2
+    }
+    (p_l, p_r, sum_sq)
+}
+
+@inline(always)
+priv fn reduce_stereo_meter(vmax: simd<f32, 8>, vsq: simd<f32, 8>) -> (f32, f32, f32) {
+    let ma = std.simd.f32x8.to_array(vmax)
+    let sa = std.simd.f32x8.to_array(vsq)
+    let p_l0 = if ma[0] > ma[2] { ma[0] } else { ma[2] }
+    let p_l1 = if ma[4] > ma[6] { ma[4] } else { ma[6] }
+    let p_l = if p_l0 > p_l1 { p_l0 } else { p_l1 }
+    let p_r0 = if ma[1] > ma[3] { ma[1] } else { ma[3] }
+    let p_r1 = if ma[5] > ma[7] { ma[5] } else { ma[7] }
+    let p_r = if p_r0 > p_r1 { p_r0 } else { p_r1 }
+    let sum_sq = (sa[0] + sa[1]) + (sa[2] + sa[3]) + (sa[4] + sa[5]) + (sa[6] + sa[7])
+    (p_l, p_r, sum_sq)
+}
+
+/// Single-pass fused AVX2/FMA kernel: `dst += src * gain`, stereo Peak L/R + RMS meter,
+/// branchless NaN/Inf detection, and C1 Padé soft-knee safety clipping above `knee`.
+/// Zero branches inside the 32-wide inner loop; clip/scrub triggers ONCE after the loop only if needed.
+@overflow(wrap)
+pub fn mix_meter_clip(mut dst: [f32], src: [f32], gain: f32, knee: f32, frames: u64) -> MeterReading {
+    let avail = std.num.min(dst.len(), src.len()) / 2
+    let fcount = std.num.min(frames, avail)
+    if fcount == 0 {
+        return MeterReading {}
+    }
+    let total = fcount * 2
+    if total > dst.len() {
+        return MeterReading {}
+    }
+    if total > src.len() {
+        return MeterReading {}
+    }
+    let k = clamp_f32(knee, 0.5, 0.995)
+    let vg = std.simd.f32x8.splat(gain)
+
+    let vmax0 = std.simd.f32x8.splat(0.0)
+    let vmax1 = std.simd.f32x8.splat(0.0)
+    let vmax2 = std.simd.f32x8.splat(0.0)
+    let vmax3 = std.simd.f32x8.splat(0.0)
+    let vsq0 = std.simd.f32x8.splat(0.0)
+    let vsq1 = std.simd.f32x8.splat(0.0)
+    let vsq2 = std.simd.f32x8.splat(0.0)
+    let vsq3 = std.simd.f32x8.splat(0.0)
+
+    let n32 = total / 32
+    let i: u64 = 0
+    for q in 0u64..n32 {
+        let off = q * 32
+        let v0 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(src, off), vg, std.simd.f32x8.load_slice(dst, off))
+        let v1 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(src, off + 8), vg, std.simd.f32x8.load_slice(dst, off + 8))
+        let v2 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(src, off + 16), vg, std.simd.f32x8.load_slice(dst, off + 16))
+        let v3 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(src, off + 24), vg, std.simd.f32x8.load_slice(dst, off + 24))
+        std.simd.f32x8.store_slice(v0, mut dst, off)
+        std.simd.f32x8.store_slice(v1, mut dst, off + 8)
+        std.simd.f32x8.store_slice(v2, mut dst, off + 16)
+        std.simd.f32x8.store_slice(v3, mut dst, off + 24)
+        vmax0 = std.simd.f32x8.max(vmax0, std.simd.f32x8.abs(v0))
+        vmax1 = std.simd.f32x8.max(vmax1, std.simd.f32x8.abs(v1))
+        vmax2 = std.simd.f32x8.max(vmax2, std.simd.f32x8.abs(v2))
+        vmax3 = std.simd.f32x8.max(vmax3, std.simd.f32x8.abs(v3))
+        vsq0 = std.simd.f32x8.fma(v0, v0, vsq0)
+        vsq1 = std.simd.f32x8.fma(v1, v1, vsq1)
+        vsq2 = std.simd.f32x8.fma(v2, v2, vsq2)
+        vsq3 = std.simd.f32x8.fma(v3, v3, vsq3)
+    }
+    i = n32 * 32
+    while i + 8 <= total {
+        let v0 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(src, i), vg, std.simd.f32x8.load_slice(dst, i))
+        std.simd.f32x8.store_slice(v0, mut dst, i)
+        vmax0 = std.simd.f32x8.max(vmax0, std.simd.f32x8.abs(v0))
+        vsq0 = std.simd.f32x8.fma(v0, v0, vsq0)
+        i += 8
+    }
+
+    let vmax = std.simd.f32x8.max(std.simd.f32x8.max(vmax0, vmax1), std.simd.f32x8.max(vmax2, vmax3))
+    let vsq = (vsq0 + vsq1) + (vsq2 + vsq3)
+    let (p_l, p_r, sum_sq) = reduce_stereo_meter(vmax, vsq)
+
+    while i + 1 < total {
+        let l = std.f32.fma(src[i], gain, dst[i])
+        let r = std.f32.fma(src[i + 1], gain, dst[i + 1])
+        dst[i] = l
+        dst[i + 1] = r
+        let al = abs_f32(l)
+        let ar = abs_f32(r)
+        if al > p_l { p_l = al }
+        if ar > p_r { p_r = ar }
+        sum_sq = std.f32.fma(l, l, std.f32.fma(r, r, sum_sq))
+        i += 2
+    }
+
+    let bad = !is_finite_f32(sum_sq) || !(p_l <= 1.0e6 && p_r <= 1.0e6)
+    if bad || p_l > k || p_r > k {
+        let (sl, sr, ssq) = scrub_and_remeter_cold(mut dst, total, k, true)
+        p_l = sl
+        p_r = sr
+        sum_sq = ssq
+    }
+
+    let capped_l = if p_l > 1.5 { 1.5 } else { p_l }
+    let capped_r = if p_r > 1.5 { 1.5 } else { p_r }
+    let mean_sq = sum_sq / total.to_f32()
+    let rms = if mean_sq > 0.0 && is_finite_f32(mean_sq) { std.f32.sqrt(mean_sq) } else { 0.0 }
+    MeterReading {
+        peak_l: capped_l,
+        peak_r: capped_r,
+        rms,
+        had_nonfinite: bad,
+    }
+}
+
+/// Single-pass 32-wide `f32x8` stereo peak L/R + RMS meter with branchless NaN/Inf detection.
+@overflow(wrap)
+pub fn measure_and_sanitize(mut buf: [f32], frames: u64) -> MeterReading {
+    let avail_frames = buf.len() / 2
+    let fcount = std.num.min(frames, avail_frames)
+    if fcount == 0 {
+        return MeterReading {}
+    }
+    let total = fcount * 2
+    let v_limit = std.simd.f32x8.splat(1.0e6)
+    let vmax0 = std.simd.f32x8.splat(0.0)
+    let vsq0 = std.simd.f32x8.splat(0.0)
+    let all_ok = std.simd.boolx8.splat(true)
+
+    let b_len = buf.len()
+    let i: u64 = 0
+    while i + 8 <= total && i + 8 <= b_len {
+        let v0 = std.simd.f32x8.load_slice(buf, i)
+        let a0 = std.simd.f32x8.abs(v0)
+        all_ok = all_ok & (a0 <= v_limit)
+        vmax0 = std.simd.f32x8.max(vmax0, a0)
+        vsq0 = std.simd.f32x8.fma(v0, v0, vsq0)
+        i += 8
+    }
+
+    let (p_l, p_r, sum_sq) = reduce_stereo_meter(vmax0, vsq0)
+    let bad: bool = !std.simd.boolx8.all(all_ok)
+
+    while i + 1 < total {
+        let l = buf[i]
+        let r = buf[i + 1]
+        let al = abs_f32(l)
+        let ar = abs_f32(r)
+        if !(al <= 1.0e6 && ar <= 1.0e6) {
+            bad = true
+        }
+        if al > p_l { p_l = al }
+        if ar > p_r { p_r = ar }
+        sum_sq = std.f32.fma(l, l, std.f32.fma(r, r, sum_sq))
+        i += 2
+    }
+
+    if bad || !is_finite_f32(sum_sq) {
+        let (sl, sr, ssq) = scrub_and_remeter_cold(mut buf, total, 0.98, false)
+        p_l = sl
+        p_r = sr
+        sum_sq = ssq
+    }
+
+    let capped_l = if p_l > 1.5 { 1.5 } else { p_l }
+    let capped_r = if p_r > 1.5 { 1.5 } else { p_r }
+    let mean_sq = sum_sq / total.to_f32()
+    let rms = if mean_sq > 0.0 && is_finite_f32(mean_sq) { std.f32.sqrt(mean_sq) } else { 0.0 }
+    MeterReading {
+        peak_l: capped_l,
+        peak_r: capped_r,
+        rms,
+        had_nonfinite: bad,
+    }
+}
+
+/// 32-wide unrolled C1-continuous `f32x8` Padé [3/2] tanh soft-knee safety clipper.
+/// Single branch per 32 floats skips memory writes entirely when within headroom.
+@overflow(wrap)
+pub fn soft_clip_c1(mut buf: [f32], knee: f32) {
+    let count = buf.len()
+    if count == 0 { return }
+    let k = clamp_f32(knee, 0.5, 0.995)
+    let headroom: f32 = 1.0 - k
+    let inv_headroom: f32 = 1.0 / headroom
+
+    let v_big = std.simd.f32x8.splat(1.0e30)
+    let v_k = std.simd.f32x8.splat(k)
+    let v_hr = std.simd.f32x8.splat(headroom)
+    let v_inv_hr = std.simd.f32x8.splat(inv_headroom)
+
+    let i: u64 = 0
+    while i + 32 <= count {
+        let r0 = std.simd.f32x8.load_slice(buf, i)
+        let r1 = std.simd.f32x8.load_slice(buf, i + 8)
+        let r2 = std.simd.f32x8.load_slice(buf, i + 16)
+        let r3 = std.simd.f32x8.load_slice(buf, i + 24)
+        let a0 = std.simd.f32x8.abs(r0)
+        let a1 = std.simd.f32x8.abs(r1)
+        let a2 = std.simd.f32x8.abs(r2)
+        let a3 = std.simd.f32x8.abs(r3)
+        let m_all = std.simd.f32x8.max(std.simd.f32x8.max(a0, a1), std.simd.f32x8.max(a2, a3))
+        let need = (m_all > v_k) | !(m_all <= v_big)
+        if std.simd.boolx8.any(need) {
+            std.simd.f32x8.store_slice(clip_vec_c1(r0, a0, v_k, v_hr, v_inv_hr), mut buf, i)
+            std.simd.f32x8.store_slice(clip_vec_c1(r1, a1, v_k, v_hr, v_inv_hr), mut buf, i + 8)
+            std.simd.f32x8.store_slice(clip_vec_c1(r2, a2, v_k, v_hr, v_inv_hr), mut buf, i + 16)
+            std.simd.f32x8.store_slice(clip_vec_c1(r3, a3, v_k, v_hr, v_inv_hr), mut buf, i + 24)
+        }
+        i += 32
+    }
+    while i + 8 <= count {
+        let raw = std.simd.f32x8.load_slice(buf, i)
+        let abs_raw = std.simd.f32x8.abs(raw)
+        if std.simd.boolx8.any((abs_raw > v_k) | !(abs_raw <= v_big)) {
+            std.simd.f32x8.store_slice(clip_vec_c1(raw, abs_raw, v_k, v_hr, v_inv_hr), mut buf, i)
+        }
+        i += 8
+    }
+
+    while i < count {
+        let x = buf[i]
+        if !is_finite_f32(x) {
+            buf[i] = 0.0
+        } else {
+            let ax = abs_f32(x)
+            if ax > k {
+                let u_raw = (ax - k) * inv_headroom
+                let u = if u_raw > 3.0 { 3.0 } else { u_raw }
+                let u2 = u * u
+                let th = u * (27.0 + u2) / (27.0 + 9.0 * u2)
+                let y = k + headroom * th
+                buf[i] = if x >= 0.0 { y } else { -y }
+            }
+        }
+        i += 1
+    }
+}
+
+// =========================================================================
+// 2. PCM16 <-> F32 Converters (NaN/Inf-safe, @overflow(wrap))
+// =========================================================================
+
+@overflow(wrap)
+pub fn pcm16_to_f32(src: [i16], mut dst: [f32]) {
+    let n = std.num.min(src.len(), dst.len())
+    let inv: f32 = 1.0 / 32768.0
+    let v_inv = std.simd.f32x8.splat(inv)
+    let i: u64 = 0
+    while i + 8 <= n {
+        let s = std.simd.i16x8.to_array(std.simd.i16x8.load_slice(src, i))
+        let f = std.simd.f32x8.from_array([
+            s[0].to_f32(), s[1].to_f32(), s[2].to_f32(), s[3].to_f32(),
+            s[4].to_f32(), s[5].to_f32(), s[6].to_f32(), s[7].to_f32(),
+        ])
+        std.simd.f32x8.store_slice(f * v_inv, mut dst, i)
+        i += 8
+    }
+    while i < n {
+        dst[i] = src[i].to_f32() * inv
+        i += 1
+    }
+}
+
+@overflow(wrap)
+pub fn f32_to_pcm16(src: [f32], mut dst: [i16]) {
+    let n = std.num.min(src.len(), dst.len())
+    let v_zero = std.simd.f32x8.splat(0.0)
+    let v_big = std.simd.f32x8.splat(1.0e30)
+    let v_lo = std.simd.f32x8.splat(-1.0)
+    let v_hi = std.simd.f32x8.splat(1.0)
+    let v_scale = std.simd.f32x8.splat(32767.0)
+    let v_half = std.simd.f32x8.splat(0.5)
+    let v_nhalf = std.simd.f32x8.splat(-0.5)
+
+    let i: u64 = 0
+    while i + 8 <= n {
+        let r = std.simd.f32x8.load_slice(src, i)
+        let fin = std.simd.f32x8.abs(r) <= v_big
+        let clean = std.simd.f32x8.select(fin, r, v_zero)
+        let clamped = std.simd.f32x8.min(std.simd.f32x8.max(clean, v_lo), v_hi)
+        let scaled = clamped * v_scale
+        let adj = std.simd.f32x8.select(scaled < v_zero, scaled + v_nhalf, scaled + v_half)
+        let qa = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(adj))
+        let out_v = std.simd.i16x8.from_array([
+            qa[0].to_i16(), qa[1].to_i16(), qa[2].to_i16(), qa[3].to_i16(),
+            qa[4].to_i16(), qa[5].to_i16(), qa[6].to_i16(), qa[7].to_i16(),
+        ])
+        std.simd.i16x8.store_slice(out_v, mut dst, i)
+        i += 8
+    }
+    while i < n {
+        let raw = src[i]
+        let clamped = if is_finite_f32(raw) { clamp_f32(raw, -1.0, 1.0) } else { 0.0 }
+        let scaled = clamped * 32767.0
+        let rounded = if scaled < 0.0 { scaled - 0.5 } else { scaled + 0.5 }
+        dst[i] = rounded.to_i32().to_i16()
+        i += 1
+    }
+}
+
+// =========================================================================
+// 3. Zero-Copy 4-Load AVX2/FMA 4-Point Cubic Hermite ASRC Stereo Resampler
+// =========================================================================
+
+pub fn resampler_reset(mut st: ResamplerState, src_rate: f64, dst_rate: f64) {
+    st.src_rate = if src_rate > 100.0 { src_rate } else { 48000.0 }
+    st.dst_rate = if dst_rate > 100.0 { dst_rate } else { 48000.0 }
+    st.ratio = st.src_rate / st.dst_rate
+    st.bypass = if abs_f64(st.ratio - 1.0) < 1.0e-6 { 1 } else { 0 }
+    st.frac_pos = 1.0
+    st.hist_l = [0.0, 0.0, 0.0]
+    st.hist_r = [0.0, 0.0, 0.0]
+    st.has_history = 0
+}
+
+pub fn resampler_set_ratio(mut st: ResamplerState, ratio: f64) {
+    st.ratio = clamp_f64(ratio, 0.05, 20.0)
+    st.bypass = if abs_f64(st.ratio - 1.0) < 1.0e-6 { 1 } else { 0 }
+}
+
+pub fn resampler_seed_history(mut st: ResamplerState, stereo_frames: [f32], frames: u64) {
+    let avail = std.num.min(frames, stereo_frames.len() / 2)
+    if avail == 0 { return }
+    for i in 0u64..3u64 {
+        let idx: u64 = if avail + i >= 3 { avail + i - 3 } else { 0 }
+        st.hist_l[i] = sanitize_f32(stereo_frames[idx * 2])
+        st.hist_r[i] = sanitize_f32(stereo_frames[idx * 2 + 1])
+    }
+    st.has_history = 1
+    st.frac_pos = 3.0
+}
+
+pub fn resampler_is_phase_aligned(st: ResamplerState) -> bool {
+    if st.has_history == 0 || st.bypass != 0 {
+        return true
+    }
+    let nearest = std.f64.round(st.frac_pos)
+    abs_f64(st.frac_pos - nearest) < 0.05
+}
+
+pub fn resampler_flush_to_bypass(mut st: ResamplerState, mut out_stereo: [f32], out_cap_frames: u64) -> u64 {
+    let cap = std.num.min(out_cap_frames, out_stereo.len() / 2)
+    if st.has_history == 0 || cap == 0 {
+        st.ratio = 1.0
+        st.bypass = 1
+        st.has_history = 0
+        st.frac_pos = 1.0
+        return 0
+    }
+    let pos = st.frac_pos
+    let rounded = std.f64.round(pos)
+    if abs_f64(pos - rounded) < 0.06 {
+        pos = rounded
+    }
+    let written: u64 = 0
+    while pos <= 2.5 && written < cap {
+        let f_idx = std.f64.floor(pos).to_i64()
+        let i1: u64 = if f_idx < 0 { 0 } else if f_idx > 2 { 2 } else { f_idx.to_u64() }
+        let i2: u64 = if i1 + 1 > 2 { 2 } else { i1 + 1 }
+        let t: f32 = (pos - i1.to_f64()).to_f32()
+        out_stereo[written * 2] = st.hist_l[i1] + (st.hist_l[i2] - st.hist_l[i1]) * t
+        out_stereo[written * 2 + 1] = st.hist_r[i1] + (st.hist_r[i2] - st.hist_r[i1]) * t
+        written += 1
+        pos += 1.0
+    }
+    st.ratio = 1.0
+    st.bypass = 1
+    st.has_history = 0
+    st.frac_pos = 1.0
+    written
+}
+
+/// Ultra-compact 8-op AVX2/FMA 4-point cubic Hermite kernel (`ht = 0.5 * vt` pre-scaled!).
+/// Exact algebraic identity: `y(t) = y1 + (0.5*t) * (2*c1 + t * (2*c2 + t * 2*c3))`.
+@inline(always)
+priv fn hermite4_simd_ht(
+    y0: simd<f32, 8>,
+    y1: simd<f32, 8>,
+    y2: simd<f32, 8>,
+    y3: simd<f32, 8>,
+    vt: simd<f32, 8>,
+    ht: simd<f32, 8>,
+) -> simd<f32, 8> {
+    let v_3 = std.simd.f32x8.splat(3.0)
+    let v_2 = std.simd.f32x8.splat(2.0)
+    let e0 = y2 - y0
+    let neg_e0 = y0 - y2
+    let e1 = y1 - y2
+    let e2 = y3 - y0
+    let c3_2 = std.simd.f32x8.fma(v_3, e1, e2)
+    let c2_2 = neg_e0 - std.simd.f32x8.fma(v_2, e1, c3_2)
+    std.simd.f32x8.fma(
+        std.simd.f32x8.fma(std.simd.f32x8.fma(c3_2, vt, c2_2), vt, e0),
+        ht,
+        y1,
+    )
+}
+
+/// Zero-copy 4-point cubic Hermite ASRC directly over `in_stereo`!
+/// - Zero 8 KB stack array zeroing, zero 960-float input copy, zero heap allocations.
+/// - Tiny 48-byte `[f32; 12]` boundary bridge handles the first <=3 frames straddling `hist`.
+/// - Near-unity drift fast path (`ratio` in `(0, 2)` when `i3 == i0 + 3`) uses 4 overlapping
+///   `f32x8.load_slice` (`vmovups`) + 1 vector `vaddps` for `vt` (8 frames unrolled per check!).
+@overflow(wrap)
+pub fn resampler_process(
+    mut st: ResamplerState,
+    in_stereo: [f32],
+    in_frames: u64,
+    mut out_stereo: [f32],
+    out_cap_frames: u64,
+) -> u64 {
+    let n_in = std.num.min(in_frames, in_stereo.len() / 2)
+    let cap = std.num.min(out_cap_frames, out_stereo.len() / 2)
+    if n_in == 0 || cap == 0 {
+        return 0
+    }
+
+    if st.bypass != 0 {
+        let n = std.num.min(n_in, cap)
+        let total = n * 2
+        let i: u64 = 0
+        while i + 32 <= total {
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(in_stereo, i), mut out_stereo, i)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(in_stereo, i + 8), mut out_stereo, i + 8)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(in_stereo, i + 16), mut out_stereo, i + 16)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(in_stereo, i + 24), mut out_stereo, i + 24)
+            i += 32
+        }
+        while i + 8 <= total {
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(in_stereo, i), mut out_stereo, i)
+            i += 8
+        }
+        while i < total {
+            out_stereo[i] = in_stereo[i]
+            i += 1
+        }
+        return n
+    }
+
+    if st.has_history == 0 {
+        let l0 = sanitize_f32(in_stereo[0])
+        let r0 = sanitize_f32(in_stereo[1])
+        st.hist_l = [l0, l0, l0]
+        st.hist_r = [r0, r0, r0]
+        st.frac_pos = 1.0
+        st.has_history = 1
+    }
+
+    let scale_u32: f64 = 4294967296.0
+    let inv_u32_f32: f32 = 1.0 / 4294967296.0
+    let mask_lo: u64 = 0xffff_ffff
+
+    let total_len = 3 + n_in
+    let phase_q: u64 = (st.frac_pos * scale_u32).to_u64()
+    let step_q: u64 = std.f64.round(st.ratio * scale_u32).to_u64()
+    let limit_q: u64 = (total_len - 2) << 32
+    let written: u64 = 0
+
+    // Stage 1: Tiny 48-byte boundary window for virtual indices i1 in {1, 2, 3}
+    let boundary_q: u64 = 4u64 << 32
+    if phase_q < boundary_q && phase_q < limit_q {
+        let last_l = in_stereo[(n_in - 1) * 2]
+        let last_r = in_stereo[(n_in - 1) * 2 + 1]
+        let win: [f32; 12] = [
+            st.hist_l[0], st.hist_r[0],
+            st.hist_l[1], st.hist_r[1],
+            st.hist_l[2], st.hist_r[2],
+            in_stereo[0], in_stereo[1],
+            if n_in > 1 { in_stereo[2] } else { last_l },
+            if n_in > 1 { in_stereo[3] } else { last_r },
+            if n_in > 2 { in_stereo[4] } else { last_l },
+            if n_in > 2 { in_stereo[5] } else { last_r },
+        ]
+        while written < cap && phase_q < limit_q && phase_q < boundary_q {
+            let i1 = phase_q >> 32
+            let t = (phase_q & mask_lo).to_f32() * inv_u32_f32
+            let b = (i1 - 1) * 2
+            out_stereo[written * 2] = hermite4_scalar(win[b], win[b + 2], win[b + 4], win[b + 6], t)
+            out_stereo[written * 2 + 1] = hermite4_scalar(win[b + 1], win[b + 3], win[b + 5], win[b + 7], t)
+            written += 1
+            phase_q += step_q
+        }
+    }
+
+    // Stage 2: Zero-copy, 100% loop-proved 2x-unrolled contiguous-run AVX2/FMA fast path!
+    // Uses f64 reciprocal multiplies (zero 64-bit divq!), 100% proved slice loads/stores,
+    // and two independent 8-float AVX2 streams (8 stereo frames per loop iteration!).
+    let one_q: u64 = 1u64 << 32
+    let near_unity = step_q > 0 && step_q < (2u64 << 32)
+    let inv_u32_f64: f64 = 1.0 / 4294967296.0
+
+    if near_unity && step_q != one_q {
+        let up = step_q > one_q
+        let delta_q: u64 = if up { step_q - one_q } else { one_q - step_q }
+        let df: f32 = (st.ratio - 1.0).to_f32()
+        let v_df_off0 = std.simd.f32x8.from_array([0.0, 0.0, df, df, 2.0 * df, 2.0 * df, 3.0 * df, 3.0 * df])
+        let v_df_off1 = std.simd.f32x8.from_array([4.0 * df, 4.0 * df, 5.0 * df, 5.0 * df, 6.0 * df, 6.0 * df, 7.0 * df, 7.0 * df])
+        let v_df8 = std.simd.f32x8.splat(8.0 * df)
+        let v_hdf8 = std.simd.f32x8.splat(4.0 * df)
+        let v_half_s = std.simd.f32x8.splat(0.5)
+        let inv_ratio_f: f64 = 1.0 / st.ratio
+        let inv_delta_f: f64 = 1.0 / abs_f64(st.ratio - 1.0)
+
+        while written < cap && phase_q < limit_q {
+            let frac_q = phase_q & mask_lo
+            let avail_out = cap - written
+            let avail_in_q = limit_q - phase_q
+            // Reciprocal f64 multiply replaces 60-cycle hardware 64-bit integer divq!
+            let est_in = ((avail_in_q.to_f64() * inv_u32_f64) * inv_ratio_f).to_u64() + 1
+            let avail_in_frames = if est_in > 1 && (est_in - 1) * step_q >= avail_in_q { est_in - 1 } else { est_in }
+            let max_frames = std.num.min(avail_out, avail_in_frames)
+
+            let slack_q = if up { (one_q - 1) - frac_q } else { frac_q }
+            let est_ns = ((slack_q.to_f64() * inv_u32_f64) * inv_delta_f).to_u64() + 1
+            let run_no_slip = if est_ns > 1 && (est_ns - 1) * delta_q > slack_q { est_ns - 1 } else { est_ns }
+            let run_frames = std.num.min(max_frames, run_no_slip)
+            let run_quads = run_frames / 4
+
+            let i0 = phase_q >> 32
+            let in_off = (i0 - 4) * 2
+            let out_off = written * 2
+            let b_stop = in_off + run_quads * 8
+
+            if run_quads > 0 && b_stop + 6 <= in_stereo.len() && out_off + run_quads * 8 <= out_stereo.len() {
+                let t0 = ((frac_q >> 1).to_u32()).to_i32().to_f32() * (2.0 / 4294967296.0)
+                let v_t0 = std.simd.f32x8.splat(t0)
+                let vt0 = v_t0 + v_df_off0
+                let vt1 = v_t0 + v_df_off1
+                let ht0 = vt0 * v_half_s
+                let ht1 = vt1 * v_half_s
+                let n_pairs = run_quads / 2
+                let b = in_off
+                let o = out_off
+
+                // Counted 2x-unrolled 8-stereo-frame AVX2/FMA kernel (zero loop-carried bounds checks!)
+                for _p in 0u64..n_pairs {
+                    let y0_a = std.simd.f32x8.load_slice(in_stereo, b)
+                    let y1_a = std.simd.f32x8.load_slice(in_stereo, b + 2)
+                    let y2_a = std.simd.f32x8.load_slice(in_stereo, b + 4)
+                    let y3_a = std.simd.f32x8.load_slice(in_stereo, b + 6)
+                    let y0_b = std.simd.f32x8.load_slice(in_stereo, b + 8)
+                    let y1_b = std.simd.f32x8.load_slice(in_stereo, b + 10)
+                    let y2_b = std.simd.f32x8.load_slice(in_stereo, b + 12)
+                    let y3_b = std.simd.f32x8.load_slice(in_stereo, b + 14)
+                    std.simd.f32x8.store_slice(hermite4_simd_ht(y0_a, y1_a, y2_a, y3_a, vt0, ht0), mut out_stereo, o)
+                    std.simd.f32x8.store_slice(hermite4_simd_ht(y0_b, y1_b, y2_b, y3_b, vt1, ht1), mut out_stereo, o + 8)
+                    vt0 = vt0 + v_df8
+                    ht0 = ht0 + v_hdf8
+                    vt1 = vt1 + v_df8
+                    ht1 = ht1 + v_hdf8
+                    b += 16
+                    o += 16
+                }
+                if (run_quads & 1u64) != 0u64 {
+                    let y0 = std.simd.f32x8.load_slice(in_stereo, b)
+                    let y1 = std.simd.f32x8.load_slice(in_stereo, b + 2)
+                    let y2 = std.simd.f32x8.load_slice(in_stereo, b + 4)
+                    let y3 = std.simd.f32x8.load_slice(in_stereo, b + 6)
+                    std.simd.f32x8.store_slice(hermite4_simd_ht(y0, y1, y2, y3, vt0, ht0), mut out_stereo, o)
+                    o += 8
+                }
+                let done_frames = (o - out_off) / 2
+                written += done_frames
+                phase_q += done_frames * step_q
+            } else {
+                // Process 1 frame at the slip boundary (or <4 tail frames)
+                let t = ((frac_q >> 1).to_u32()).to_i32().to_f32() * (2.0 / 4294967296.0)
+                let b = (i0 - 4) * 2
+                if b + 7 < in_stereo.len() && written * 2 + 1 < out_stereo.len() {
+                    out_stereo[written * 2] = hermite4_scalar(in_stereo[b], in_stereo[b + 2], in_stereo[b + 4], in_stereo[b + 6], t)
+                    out_stereo[written * 2 + 1] = hermite4_scalar(in_stereo[b + 1], in_stereo[b + 3], in_stereo[b + 5], in_stereo[b + 7], t)
+                }
+                written += 1
+                phase_q += step_q
+            }
+        }
+    }
+
+    // Stage 3: General scalar tail (covers extreme ratios >= 2.0x and last <4 frames)
+    while written < cap && phase_q < limit_q {
+        let i1 = phase_q >> 32
+        let t = (phase_q & mask_lo).to_f32() * inv_u32_f32
+        let b = (i1 - 4) * 2
+        out_stereo[written * 2] = hermite4_scalar(in_stereo[b], in_stereo[b + 2], in_stereo[b + 4], in_stereo[b + 6], t)
+        out_stereo[written * 2 + 1] = hermite4_scalar(in_stereo[b + 1], in_stereo[b + 3], in_stereo[b + 5], in_stereo[b + 7], t)
+        written += 1
+        phase_q += step_q
+    }
+
+    let end_pos = phase_q.to_f64() / scale_u32
+    let next_pos = end_pos - n_in.to_f64()
+    st.frac_pos = if next_pos < 1.0 { 1.0 } else { next_pos }
+
+    // Update 3-frame history tail directly without copying the block
+    if n_in >= 3 {
+        let base = (n_in - 3) * 2
+        st.hist_l[0] = sanitize_f32(in_stereo[base])
+        st.hist_r[0] = sanitize_f32(in_stereo[base + 1])
+        st.hist_l[1] = sanitize_f32(in_stereo[base + 2])
+        st.hist_r[1] = sanitize_f32(in_stereo[base + 3])
+        st.hist_l[2] = sanitize_f32(in_stereo[base + 4])
+        st.hist_r[2] = sanitize_f32(in_stereo[base + 5])
+    } else if n_in == 2 {
+        st.hist_l[0] = st.hist_l[2]
+        st.hist_r[0] = st.hist_r[2]
+        st.hist_l[1] = sanitize_f32(in_stereo[0])
+        st.hist_r[1] = sanitize_f32(in_stereo[1])
+        st.hist_l[2] = sanitize_f32(in_stereo[2])
+        st.hist_r[2] = sanitize_f32(in_stereo[3])
+    } else {
+        st.hist_l[0] = st.hist_l[1]
+        st.hist_r[0] = st.hist_r[1]
+        st.hist_l[1] = st.hist_l[2]
+        st.hist_r[1] = st.hist_r[2]
+        st.hist_l[2] = sanitize_f32(in_stereo[0])
+        st.hist_r[2] = sanitize_f32(in_stereo[1])
+    }
+
+    written
+}

@@ -1,0 +1,176 @@
+/// Wire types for GigaBlood Named Pipe IPC (`\\.\pipe\GigaAudioIPC_v1`) and live telemetry snapshots.
+namespace giga_model
+
+pub const IPC_PIPE_NAME: str = r"\\.\pipe\GigaAudioIPC_v1"
+
+@derive(std.Json, Copy)
+pub struct DaemonStats {
+    pub pid: u32 = 0
+    pub memory_mb: f64 = 0.0
+    pub cpu_percent: f32 = 0.0
+    pub engine_loaded: bool = false
+    pub usb_driver_ok: bool = false
+    pub active_usb_mics: i32 = 0
+    pub active_usb_channels: i32 = 0
+}
+
+@derive(std.Json, Copy)
+pub struct EngineTelemetry {
+    pub cpu_load_percent: f32 = 0.0
+    pub audio_latency_ms: f32 = 0.0
+    pub sample_rate: i32 = 48000
+    pub buffer_frames: i32 = 480
+    pub total_blocks: u64 = 0
+    pub xrun_count: u32 = 0
+    pub active_capture_streams: i32 = 0
+    pub active_render_streams: i32 = 0
+    pub active_soundboard_voices: i32 = 0
+    pub is_running: bool = false
+}
+
+@derive(std.Json)
+pub struct AudioDeviceInfo {
+    pub id: str = ""
+    pub name: str = ""
+    pub parent_id: str = ""
+    pub is_capture: bool = false
+    pub is_default: bool = false
+    pub is_virtual: bool = false
+    pub sample_rate: i32 = 48000
+    pub channels: i32 = 2
+}
+
+@derive(std.Json)
+pub struct AudioSessionInfo {
+    pub process_id: u32 = 0
+    pub process_name: str = ""
+    pub display_name: str = ""
+    pub exe_path: str = ""
+    pub endpoint_id: str = ""
+    pub peak_level: f32 = 0.0
+    pub session_volume: f32 = 1.0
+    pub is_muted: bool = false
+    pub is_active: bool = false
+}
+
+@derive(std.Json, Copy)
+pub struct ChannelMeterInfo {
+    pub channel_id: i32 = 0
+    pub pre_peak_l: f32 = 0.0
+    pub pre_peak_r: f32 = 0.0
+    pub post_peak_l: f32 = 0.0
+    pub post_peak_r: f32 = 0.0
+    pub rms: f32 = 0.0
+    pub gate_gain_db: f32 = 0.0
+    pub comp_gain_red_db: f32 = 0.0
+    pub comp_input_db: f32 = -90.0
+    pub de_esser_gain_red_db: f32 = 0.0
+    pub limiter_gain_red_db: f32 = 0.0
+    pub gate_open: bool = true
+    pub is_clipping: bool = false
+    pub active_app_count: i32 = 0
+}
+
+@derive(std.Json, Copy)
+pub struct MixMeterInfo {
+    pub mix_id: i32 = 0
+    pub peak_l: f32 = 0.0
+    pub peak_r: f32 = 0.0
+    pub rms: f32 = 0.0
+}
+
+@derive(std.Json, Copy)
+pub struct PadStateInfo {
+    pub pad_id: i32 = 0
+    pub is_playing: bool = false
+    pub progress: f32 = 0.0
+    pub duration_sec: f32 = 0.0
+}
+
+/// Unified JSON IPC request envelope over `\\.\pipe\GigaAudioIPC_v1`.
+@derive(std.Json)
+pub struct IpcEnvelope {
+    pub op: str = ""
+    pub id_a: i32 = 0
+    pub id_b: i32 = 0
+    pub val_f: f32 = 0.0
+    pub flag: bool = false
+    pub text_a: str = ""
+    pub text_b: str = ""
+}
+
+/// Unified JSON IPC reply envelope over `\\.\pipe\GigaAudioIPC_v1`.
+@derive(std.Json)
+pub struct IpcReply {
+    pub ok: bool = true
+    pub code: i32 = 0
+    pub message: str = ""
+    pub stats: DaemonStats = DaemonStats {}
+    pub telemetry: EngineTelemetry = EngineTelemetry {}
+    pub devices: Vec<AudioDeviceInfo> = []
+    pub sessions: Vec<AudioSessionInfo> = []
+    pub channel_meters: Vec<ChannelMeterInfo> = []
+    pub mix_meters: Vec<MixMeterInfo> = []
+    pub pad_states: Vec<PadStateInfo> = []
+    pub spectrum: Vec<f32> = []
+}
+
+/// Legacy Rust serde wire structs for drop-in `GigaDeck` Stream Deck compatibility.
+@derive(std.Json, Copy)
+pub struct LegacyChannelVolPayload {
+    pub ch_id: i32 = 0
+    pub vol: f32 = 1.0
+    pub muted: i32 = 0
+}
+
+@derive(std.Json, Copy)
+pub struct LegacyChannelVolReq {
+    @std.Json(rename: "ChannelSetVolume")
+    pub channel_set_volume: LegacyChannelVolPayload = LegacyChannelVolPayload {}
+}
+
+@derive(std.Json)
+pub struct LegacyMixUpsertPayload {
+    pub mix_id: i32 = 0
+    pub vol: f32 = 1.0
+    pub muted: i32 = 0
+    pub out_ids: str = ""
+}
+
+@derive(std.Json)
+pub struct LegacyMixUpsertReq {
+    @std.Json(rename: "MixUpsert")
+    pub mix_upsert: LegacyMixUpsertPayload = LegacyMixUpsertPayload {}
+}
+
+@derive(std.Json)
+pub struct LegacyMonitorPayload {
+    pub mix_id: i32 = 0
+    pub dev_id: str = ""
+    pub vol: f32 = 1.0
+    pub muted: i32 = 0
+}
+
+@derive(std.Json)
+pub struct LegacyMonitorReq {
+    @std.Json(rename: "SetMonitorRouting")
+    pub set_monitor_routing: LegacyMonitorPayload = LegacyMonitorPayload {}
+}
+
+@derive(std.Json)
+pub struct LegacyDevicesReply {
+    @std.Json(rename: "Devices")
+    pub devices: Vec<AudioDeviceInfo> = []
+}
+
+@derive(std.Json, Copy)
+pub struct LegacyTelemetryReply {
+    @std.Json(rename: "Telemetry")
+    pub telemetry: EngineTelemetry = EngineTelemetry {}
+}
+
+@derive(std.Json, Copy)
+pub struct LegacyStatsReply {
+    @std.Json(rename: "DaemonStats")
+    pub daemon_stats: DaemonStats = DaemonStats {}
+}

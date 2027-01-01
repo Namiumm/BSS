@@ -1,0 +1,18 @@
+/// Giga.exe — Native Blood v0.0.28 background audio daemon + fast CLI controller.
+Package {
+    name: "giga"
+    version: "3.5.0"
+    entry: "giga.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "giga_core", source: .Path { path: "../../pkg/core" } },
+        Dep { name: "giga_model", source: .Path { path: "../../pkg/model" }, caps: [.Env, .Fs] },
+        Dep { name: "giga_bridge", source: .Path { path: "../../pkg/bridge" }, caps: [.Env, .Fs], allow_ffi: true },
+    ]
+    windows: Windows {
+        product: "Giga (Blood)"
+        description: "Native Blood v0.0.28 low-latency audio mixer daemon and CLI"
+        company: "Bettter Sound System"
+        copyright: "MIT"
+    }
+}

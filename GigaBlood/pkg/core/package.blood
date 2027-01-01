@@ -1,0 +1,7 @@
+/// Pure-Blood v0.0.28 AVX2/SIMD real-time audio mixing, metering, soft-clipping,
+/// PCM16 conversion, 4-point cubic Hermite ASRC resampler, and 64-bit DF2T biquad DSP core.
+Package {
+    name: "giga_core"
+    version: "3.0.0"
+    caps: []
+}

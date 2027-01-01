@@ -1,0 +1,52 @@
+namespace giga_core
+
+pub fn bench_mix_meter_clip_480(mut b: std.perf.Bencher) -> u64 {
+    let dst = Vec.filled<f32>(960, 0.0)
+    let src = Vec.filled<f32>(960, 0.25)
+    let acc: u64 = 0
+    while b.step() {
+        let m = mix_meter_clip(mut dst, src, 0.000001, 0.98, 480)
+        acc = acc.wrapping_add((m.peak_l * 1000.0).to_u64())
+    }
+    acc
+}
+
+pub fn bench_asrc_hermite_480(mut b: std.perf.Bencher) -> u64 {
+    let src = Vec.filled<f32>(960, 0.25)
+    let out = Vec.filled<f32>(1920, 0.0)
+    let st = ResamplerState {}
+    resampler_reset(mut st, 48000.0, 48000.0)
+    resampler_set_ratio(mut st, 1.0025)
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc.wrapping_add(resampler_process(mut st, src, 480, mut out, 960))
+    }
+    acc
+}
+
+pub fn bench_biquad_f64x2_lookahead_480(mut b: std.perf.Bencher) -> u64 {
+    let dst = Vec.filled<f32>(960, 0.15)
+    let c = biquad_design(BiquadKind.Bell, 48000.0, 1800.0, 3.5, 1.2)
+    let st = BiquadState { coeffs: c }
+    let acc: u64 = 0
+    while b.step() {
+        biquad_process_stereo(mut st, mut dst, 480)
+        acc = acc.wrapping_add((dst[0] * 1000.0).to_u64())
+    }
+    acc
+}
+
+pub fn bench_eq_4band_wavefront_480(mut b: std.perf.Bencher) -> u64 {
+    let dst = Vec.filled<f32>(960, 0.15)
+    let c0 = biquad_design(BiquadKind.Bell, 48000.0, 250.0, 3.0, 1.2)
+    let c1 = biquad_design(BiquadKind.Bell, 48000.0, 1000.0, -2.5, 1.4)
+    let c2 = biquad_design(BiquadKind.Bell, 48000.0, 3500.0, 4.0, 1.1)
+    let c3 = biquad_design(BiquadKind.HighShelf, 48000.0, 8000.0, 2.0, 0.8)
+    let st = biquad4_init(c0, c1, c2, c3)
+    let acc: u64 = 0
+    while b.step() {
+        biquad4_process_stereo(mut st, mut dst, 480)
+        acc = acc.wrapping_add((dst[0] * 1000.0).to_u64())
+    }
+    acc
+}

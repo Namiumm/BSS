@@ -1,0 +1,80 @@
+/// GigaBlood Windows native bridge: dynamic BssAudioEngine.dll loader,
+/// Named Pipe IPC (`\\.\pipe\GigaAudioIPC_v1`), Win32 System Tray, Global Hotkeys, and OS utilities.
+Package {
+    name: "giga_bridge"
+    version: "3.0.0"
+    caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "giga_model", source: .Path { path: "../model" }, caps: [.Env, .Fs] },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "giga_eng_load",
+            "giga_eng_is_loaded",
+            "giga_eng_init",
+            "giga_eng_shutdown",
+            "giga_eng_get_telemetry_json",
+            "giga_eng_enum_devices_json",
+            "giga_eng_enum_sessions_json",
+            "giga_eng_build_ipc_reply_json",
+            "giga_eng_channel_upsert",
+            "giga_eng_channel_remove",
+            "giga_eng_channel_set_volume",
+            "giga_eng_channel_set_dsp_packed",
+            "giga_eng_mix_upsert",
+            "giga_eng_mix_remove",
+            "giga_eng_set_monitor_routing",
+            "giga_eng_matrix_set_cell",
+            "giga_eng_get_channel_meters_json",
+            "giga_eng_get_mix_meters_json",
+            "giga_eng_get_spectrum",
+            "giga_eng_usb_mic_driver_available",
+            "giga_eng_usb_mic_enable",
+            "giga_eng_usb_mic_disable",
+            "giga_eng_usb_mic_active_count",
+            "giga_eng_usb_ch_enable",
+            "giga_eng_usb_ch_disable",
+            "giga_eng_usb_ch_active_count",
+            "giga_eng_set_silent_sink",
+            "giga_eng_restore_routes",
+            "giga_eng_set_sidetone_muted",
+            "giga_eng_device_change_seq",
+            "giga_eng_is_idle_for_trim",
+            "giga_eng_invalidate_device_cache",
+            "giga_eng_soundboard_load",
+            "giga_eng_soundboard_trigger",
+            "giga_eng_soundboard_stop",
+            "giga_eng_soundboard_stop_all",
+            "giga_eng_soundboard_states_json",
+            "giga_ipc_server_start",
+            "giga_ipc_server_stop",
+            "giga_ipc_server_poll",
+            "giga_ipc_server_reply",
+            "giga_ipc_client_call",
+            "giga_win_try_acquire_mutex",
+            "giga_win_boost_priority_high",
+            "giga_win_rt_shutdown",
+            "giga_win_is_ui_visible",
+            "giga_win_trim_working_set",
+            "giga_win_init_console_utf8",
+            "giga_win_apply_app_icon",
+            "giga_win_get_pid",
+            "giga_win_get_memory_mb",
+            "giga_win_get_cpu_percent",
+            "giga_win_tray_start",
+            "giga_win_tray_stop",
+            "giga_win_tray_poll_event",
+            "giga_win_register_hotkey",
+            "giga_win_clear_hotkeys",
+            "giga_win_launch_sibling",
+            "giga_win_set_startup",
+            "giga_win_sleep_ms",
+            "giga_win_pick_audio_file",
+        ]
+        windows: Link {
+            c_sources: ["native/giga_win.c"]
+            c_flags: ["-std=c11", "-O3", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE"]
+            libs: ["user32", "gdi32", "shell32", "advapi32", "psapi", "kernel32", "winmm"]
+        }
+    }
+}
