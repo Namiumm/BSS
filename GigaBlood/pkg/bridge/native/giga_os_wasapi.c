@@ -20,6 +20,7 @@
 #include <xmmintrin.h>
 #include <pmmintrin.h>
 #include <wctype.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -1570,6 +1571,60 @@ static int proc_name_matches(const wchar_t *exe, const wchar_t *pat) {
     return _wcsicmp(exe, with_ext) == 0;
 }
 
+// Discovery-thread-local process tree snapshot for descendant audio routing
+// (e.g. BloodMusic.exe -> msedgewebview2.exe audio worker inherits parent's Apps channel).
+typedef struct {
+    uint32_t pid;
+    uint32_t ppid;
+    wchar_t  name[64];
+} GigaProcNode;
+
+static GigaProcNode g_disc_procs[512];
+static int          g_disc_proc_cnt = 0;
+
+static void refresh_disc_proc_tree(void) {
+    g_disc_proc_cnt = 0;
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            if (pe.th32ProcessID != 0 && g_disc_proc_cnt < 512) {
+                g_disc_procs[g_disc_proc_cnt].pid = pe.th32ProcessID;
+                g_disc_procs[g_disc_proc_cnt].ppid = pe.th32ParentProcessID;
+                wcsncpy(g_disc_procs[g_disc_proc_cnt].name, pe.szExeFile, 63);
+                g_disc_procs[g_disc_proc_cnt].name[63] = L'\0';
+                g_disc_proc_cnt++;
+            }
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+}
+
+static int proc_ancestor_matches(uint32_t pid, const wchar_t *pat) {
+    if (pid == 0 || !pat || !pat[0] || g_disc_proc_cnt <= 0) return 0;
+    uint32_t cur = pid;
+    for (int depth = 0; depth < 6 && cur != 0; depth++) {
+        uint32_t ppid = 0;
+        for (int i = 0; i < g_disc_proc_cnt; i++) {
+            if (g_disc_procs[i].pid == cur) {
+                ppid = g_disc_procs[i].ppid;
+                break;
+            }
+        }
+        if (ppid == 0 || ppid == cur) break;
+        for (int i = 0; i < g_disc_proc_cnt; i++) {
+            if (g_disc_procs[i].pid == ppid) {
+                if (proc_name_matches(g_disc_procs[i].name, pat)) return 1;
+                break;
+            }
+        }
+        cur = ppid;
+    }
+    return 0;
+}
+
 // Discovery-thread-local auto-route tracking & backoff tables
 #define GIGA_MAX_AUTO_ROUTES 128
 typedef struct {
@@ -1736,7 +1791,8 @@ static void run_discovery_pass(void) {
         LeaveCriticalSection(&g_render_cs);
     }
 
-    // 3. Collect commands & stale captures under g_cap_cs
+    // 3. Refresh process tree snapshot outside locks, then collect commands & stale captures under g_cap_cs
+    refresh_disc_proc_tree();
     static DiscRouteCmd route_cmds[128];
     int route_cmd_cnt = 0;
     static DiscVolCmd vol_cmds[128];
@@ -1761,13 +1817,13 @@ static void run_discovery_pass(void) {
 
     // 3b. Map Apps-channel claimed process names -> target USB sink endpoint
     typedef struct { wchar_t proc[64]; wchar_t target_ep[BSS_MAX_ID_STR]; } ClaimedProc;
-    ClaimedProc claimed[GIGA_MAX_CHANNELS * 4];
+    static ClaimedProc claimed[256];
     int claimed_cnt = 0;
     for (int ci = 0; ci < GIGA_MAX_CHANNELS; ci++) {
         GigaChanBinding *b = &g_chans[ci];
         if (!b->in_use || b->source_type != GIGA_SRC_APPS) continue;
         for (int pi = 0; pi < b->proc_count; pi++) {
-            if (!b->proc_names[pi][0] || claimed_cnt >= (GIGA_MAX_CHANNELS * 4)) continue;
+            if (!b->proc_names[pi][0] || claimed_cnt >= 256) continue;
             wcsncpy(claimed[claimed_cnt].proc, b->proc_names[pi], 63);
             claimed[claimed_cnt].proc[63] = L'\0';
             if (ch_has_usb[ci]) {
@@ -1780,7 +1836,8 @@ static void run_discovery_pass(void) {
         }
     }
 
-    // 3c. Auto-route matched Apps PIDs to their USB sink (with 1800ms backoff + commit-on-success + restore unassigned!)
+    // 3c. Auto-route matched Apps PIDs (including descendant helper/WebView2 audio workers)
+    // to their USB sink (with 1800ms backoff + commit-on-success + restore unassigned!)
     if (g_policy_config_ok) {
         uint32_t desired_pids[128];
         int desired_cnt = 0;
@@ -1789,10 +1846,21 @@ static void run_discovery_pass(void) {
             const BssAudioSessionInfo *s = &sessions[si];
             if (s->processId == 0 || !s->processName[0]) continue;
             const wchar_t *target_ep = NULL;
+            int direct_claimed = 0;
+            // Direct process-name match takes precedence over ancestor inheritance
             for (int c = 0; c < claimed_cnt; c++) {
-                if (claimed[c].target_ep[0] && proc_name_matches(s->processName, claimed[c].proc)) {
-                    target_ep = claimed[c].target_ep;
+                if (proc_name_matches(s->processName, claimed[c].proc)) {
+                    direct_claimed = 1;
+                    if (claimed[c].target_ep[0]) target_ep = claimed[c].target_ep;
                     break;
+                }
+            }
+            if (!direct_claimed) {
+                for (int c = 0; c < claimed_cnt; c++) {
+                    if (claimed[c].target_ep[0] && proc_ancestor_matches(s->processId, claimed[c].proc)) {
+                        target_ep = claimed[c].target_ep;
+                        break;
+                    }
                 }
             }
             if (!target_ep) continue;
@@ -1883,7 +1951,8 @@ static void run_discovery_pass(void) {
         int owner_claims = 0;
         if (owner->source_type == GIGA_SRC_APPS) {
             for (int pi = 0; pi < owner->proc_count; pi++) {
-                if (proc_name_matches(s->processName, owner->proc_names[pi])) {
+                if (proc_name_matches(s->processName, owner->proc_names[pi]) ||
+                    proc_ancestor_matches(s->processId, owner->proc_names[pi])) {
                     owner_claims = 1;
                     break;
                 }
@@ -2013,17 +2082,35 @@ static void run_discovery_pass(void) {
 
                 int hit = 0;
                 if (b->source_type == GIGA_SRC_APPS) {
+                    int direct_other = 0;
                     for (int pi = 0; pi < b->proc_count; pi++) {
                         if (proc_name_matches(s->processName, b->proc_names[pi])) {
                             hit = 1;
                             break;
                         }
                     }
+                    if (!hit) {
+                        for (int c = 0; c < claimed_cnt; c++) {
+                            if (proc_name_matches(s->processName, claimed[c].proc)) {
+                                direct_other = 1;
+                                break;
+                            }
+                        }
+                        if (!direct_other) {
+                            for (int pi = 0; pi < b->proc_count; pi++) {
+                                if (proc_ancestor_matches(s->processId, b->proc_names[pi])) {
+                                    hit = 1;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    // SystemOther: any unclaimed app process
+                    // SystemOther: any unclaimed app process (including descendant trees)
                     int is_claimed = 0;
                     for (int c = 0; c < claimed_cnt; c++) {
-                        if (proc_name_matches(s->processName, claimed[c].proc)) {
+                        if (proc_name_matches(s->processName, claimed[c].proc) ||
+                            proc_ancestor_matches(s->processId, claimed[c].proc)) {
                             is_claimed = 1;
                             break;
                         }
