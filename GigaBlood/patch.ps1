@@ -3,7 +3,7 @@
 function Invoke-GigaBloodPatch {
     param(
         [string]$Repo = "Namiumm/BSS",
-        [string]$FallbackVersion = "v4.0.7"
+        [string]$FallbackVersion = "v4.0.8"
     )
 
     $ErrorActionPreference = 'Stop'
@@ -56,8 +56,16 @@ function Invoke-GigaBloodPatch {
 
         $swapScript = @"
 `$ErrorActionPreference = 'Stop'
-Get-Process GigaUI, Giga -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 600
+Get-Process GigaUI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+if (Test-Path '$installDir\Giga.exe') {
+    try { & '$installDir\Giga.exe' stop 2>`$null | Out-Null } catch {}
+    for (`$w = 0; `$w -lt 25; `$w++) {
+        if (-not (Get-Process Giga -ErrorAction SilentlyContinue)) { break }
+        Start-Sleep -Milliseconds 100
+    }
+}
+Get-Process Giga -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 400
 Copy-Item '$newGiga' '$installDir\Giga.exe' -Force
 Copy-Item '$newUi' '$installDir\GigaUI.exe' -Force
 "@
@@ -80,6 +88,7 @@ Copy-Item '$newUi' '$installDir\GigaUI.exe' -Force
         }
 
         Write-Host "Patched GIGA-BLOOD to $ver cleanly! Config preserved." -ForegroundColor Green
+        Write-Host "Note: If a game was already open while patching, restart the game so its audio engine reconnects cleanly." -ForegroundColor DarkGray
     } finally {
         Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
     }

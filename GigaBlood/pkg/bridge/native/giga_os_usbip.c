@@ -1960,15 +1960,15 @@ int32_t giga_os_usb_ch_pull(int32_t ch_id, float *out_stereo, uint64_t frames) {
             return 0;
         }
 
-        // Safe prime cushion for usbaudio.sys 10ms ISO OUT URB bursts (ZERO 100 Hz ASRC chatter & ZERO underrun-chops!):
-        // target = 1200 (25ms), low = 336 (7ms, well below 10ms sawtooth floor), high = 2160 (45ms), min_prime >= 960 (20ms)
-        const uint64_t target_fill = 1200u;
+        // Safe prime cushion for usbaudio.sys 10ms ISO OUT URB bursts (ZERO 100 Hz ASRC chatter & ZERO prime stalls!):
+        // target = 960 (20ms), low = 336 (7ms, well below 10ms sawtooth floor), high = 1920 (40ms), min_prime >= 720 (15ms)
+        const uint64_t target_fill = 960u;
         const uint64_t low_drift   = 336u;
-        const uint64_t high_drift  = 2160u;
+        const uint64_t high_drift  = 1920u;
         uint64_t min_prime = (eng_sr == 48000)
             ? (frames * 2u + 144u)
             : ((uint64_t)ceil((double)frames * (48000.0 / (double)eng_sr)) * 2u + 144u);
-        if (min_prime < 960u) min_prime = 960u;
+        if (min_prime < 720u) min_prime = 720u;
 
         if (!sl->sink_primed) {
             if (alt_active && avail < min_prime) {

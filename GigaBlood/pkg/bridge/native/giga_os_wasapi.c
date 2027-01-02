@@ -1605,6 +1605,23 @@ static void refresh_disc_proc_tree(void) {
     CloseHandle(hSnap);
 }
 
+static int is_generic_launcher_or_shell(const wchar_t *name) {
+    if (!name || !name[0]) return 1;
+    return (_wcsicmp(name, L"explorer.exe") == 0 ||
+            _wcsicmp(name, L"svchost.exe") == 0 ||
+            _wcsicmp(name, L"services.exe") == 0 ||
+            _wcsicmp(name, L"cmd.exe") == 0 ||
+            _wcsicmp(name, L"powershell.exe") == 0 ||
+            _wcsicmp(name, L"pwsh.exe") == 0 ||
+            _wcsicmp(name, L"steam.exe") == 0 ||
+            _wcsicmp(name, L"EpicGamesLauncher.exe") == 0 ||
+            _wcsicmp(name, L"Battle.net.exe") == 0 ||
+            _wcsicmp(name, L"RiotClientServices.exe") == 0 ||
+            _wcsicmp(name, L"EADesktop.exe") == 0 ||
+            _wcsicmp(name, L"Origin.exe") == 0 ||
+            _wcsicmp(name, L"UbisoftConnect.exe") == 0);
+}
+
 static int proc_ancestor_matches(uint32_t pid, const wchar_t *pat) {
     if (pid == 0 || !pat || !pat[0] || g_disc_proc_cnt <= 0) return 0;
     uint32_t cur = pid;
@@ -1619,7 +1636,8 @@ static int proc_ancestor_matches(uint32_t pid, const wchar_t *pat) {
         if (ppid == 0 || ppid == cur) break;
         for (int i = 0; i < g_disc_proc_cnt; i++) {
             if (g_disc_procs[i].pid == ppid) {
-                if (proc_name_matches(g_disc_procs[i].name, pat)) return 1;
+                if (!is_generic_launcher_or_shell(g_disc_procs[i].name) &&
+                    proc_name_matches(g_disc_procs[i].name, pat)) return 1;
                 break;
             }
         }
@@ -2065,7 +2083,7 @@ static void run_discovery_pass(void) {
             InterlockedExchange(&b->active_app_count, giga_os_usb_ch_is_streaming(b->ch_id) ? 1 : 0);
         } else if (b->source_type == GIGA_SRC_APPS || b->source_type == GIGA_SRC_SYSTEM_OTHER) {
             // Per-PID matching: skip ONLY sessions on a BSS USB sink or exact PIDs in g_usb_excl_pids!
-            typedef struct { uint32_t pid; int active; wchar_t ep[BSS_MAX_ID_STR]; } MatchedPid;
+            typedef struct { uint32_t pid; int active; wchar_t name[64]; wchar_t ep[BSS_MAX_ID_STR]; } MatchedPid;
             MatchedPid matched[32];
             int mcnt = 0;
 
@@ -2125,6 +2143,8 @@ static void run_discovery_pass(void) {
 
                 matched[mcnt].pid = s->processId;
                 matched[mcnt].active = s->isActive;
+                wcsncpy(matched[mcnt].name, s->processName, 63);
+                matched[mcnt].name[63] = L'\0';
                 wcsncpy(matched[mcnt].ep, s->endpointId, BSS_MAX_ID_STR - 1);
                 matched[mcnt].ep[BSS_MAX_ID_STR - 1] = L'\0';
                 mcnt++;
@@ -2172,9 +2192,9 @@ static void run_discovery_pass(void) {
                 if (need_pl[m]) pl_want_cnt++;
             }
 
-            // Deduplicate overlapping Process-Tree Loopbacks using our existing g_disc_procs snapshot
-            // (Electron apps like Discord.exe / Chrome spawn child audio processes under the same tree;
-            // INCLUDE_TARGET_PROCESS_TREE already captures descendants!)
+            // Deduplicate ONLY same-executable child audio workers (e.g. Discord.exe -> Discord.exe,
+            // chrome.exe -> chrome.exe) AND never let an inactive ancestor suppress an active child!
+            // NEVER let explorer.exe or steam.exe suppress a child game's Process Loopback capture!
             if (pl_want_cnt > 1 && g_disc_proc_cnt > 0) {
                 for (int m = 0; m < mcnt; m++) {
                     if (!need_pl[m]) continue;
@@ -2187,7 +2207,9 @@ static void run_discovery_pass(void) {
                         }
                         if (par == 0 || par == cur) break;
                         for (int o = 0; o < mcnt; o++) {
-                            if (o != m && need_pl[o] && matched[o].pid == par) {
+                            if (o != m && need_pl[o] && matched[o].pid == par &&
+                                _wcsicmp(matched[o].name, matched[m].name) == 0 &&
+                                (matched[o].active || !matched[m].active)) {
                                 covered_by_ancestor = 1;
                                 break;
                             }
