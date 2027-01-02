@@ -1001,8 +1001,8 @@ int32_t giga_os_render_active_count(void) {
 #define CAP_KIND_MIC         0
 #define CAP_KIND_LOOPBACK    1
 #define CAP_KIND_PROCESS     2
-#define GIGA_MAX_CAP_PER_CH  8
-#define GIGA_MAX_PROC_NAMES  24
+#define GIGA_MAX_CAP_PER_CH  32
+#define GIGA_MAX_PROC_NAMES  120
 #define GIGA_CAP_DRIFT_Q_CAP 4096u
 
 // Source type enum matching config & bss_engine_api.h:
@@ -1906,6 +1906,23 @@ static void run_discovery_pass(void) {
         }
     }
 
+    // Hard positive-feedback circuit-breaker: NEVER allow loopback capture on an empty/default
+    // output endpoint OR on any active render/monitor endpoint currently driven by Giga!
+    int render_ids_cnt = 0;
+    wchar_t active_render_ids[GIGA_MAX_RENDERS][BSS_MAX_ID_STR];
+    if (g_render_cs_init) {
+        EnterCriticalSection(&g_render_cs);
+        for (int ri = 0; ri < GIGA_MAX_RENDERS; ri++) {
+            GigaRenderSlot *r = g_renders[ri];
+            if (r && r->in_use && r->device_id[0] && render_ids_cnt < GIGA_MAX_RENDERS) {
+                wcsncpy(active_render_ids[render_ids_cnt], r->device_id, BSS_MAX_ID_STR - 1);
+                active_render_ids[render_ids_cnt][BSS_MAX_ID_STR - 1] = L'\0';
+                render_ids_cnt++;
+            }
+        }
+        LeaveCriticalSection(&g_render_cs);
+    }
+
     // 3e. Update capture streams per channel (all 5 source types!)
     for (int ci = 0; ci < GIGA_MAX_CHANNELS; ci++) {
         GigaChanBinding *b = &g_chans[ci];
@@ -1913,6 +1930,23 @@ static void run_discovery_pass(void) {
 
         if (b->source_type == GIGA_SRC_PHYSICAL_CAP || b->source_type == GIGA_SRC_RENDER_LOOPBACK) {
             int want_kind = (b->source_type == GIGA_SRC_PHYSICAL_CAP) ? CAP_KIND_MIC : CAP_KIND_LOOPBACK;
+            if (want_kind == CAP_KIND_LOOPBACK) {
+                int is_feedback = (!b->device_id[0]) ? 1 : 0;
+                for (int ri = 0; !is_feedback && ri < render_ids_cnt; ri++) {
+                    if (_wcsicmp(active_render_ids[ri], b->device_id) == 0) is_feedback = 1;
+                }
+                if (is_feedback) {
+                    for (int k = 0; k < b->cap_count; k++) {
+                        if (b->caps[k] && stale_cap_cnt < (GIGA_MAX_CHANNELS * GIGA_MAX_CAP_PER_CH)) {
+                            stale_caps[stale_cap_cnt++] = b->caps[k];
+                        }
+                        b->caps[k] = NULL;
+                    }
+                    b->cap_count = 0;
+                    InterlockedExchange(&b->active_app_count, 0);
+                    continue;
+                }
+            }
             int dev_changed = (b->cap_count > 0 && b->caps[0] &&
                                (b->caps[0]->kind != want_kind || _wcsicmp(b->caps[0]->device_id, b->device_id) != 0));
             int is_failed = (b->cap_count == 0 || !b->caps[0] ||
@@ -2186,9 +2220,9 @@ int32_t giga_os_cap_upsert_channel(
     const uint8_t *procs, uint64_t procs_len
 ) {
     if (!g_cap_cs_init) return -1;
-    wchar_t wd[BSS_MAX_ID_STR], wp[2048];
+    wchar_t wd[BSS_MAX_ID_STR], wp[8192];
     giga_utf8_to_wide(dev_id, dev_len, wd, BSS_MAX_ID_STR);
-    giga_utf8_to_wide(procs, procs_len, wp, 2048);
+    giga_utf8_to_wide(procs, procs_len, wp, 8192);
 
     EnterCriticalSection(&g_cap_cs);
     int idx = -1;
