@@ -440,3 +440,110 @@ test "zero-allocation binary control IPC encoders produce exact compact wire fra
     assert giga_core.abs_f32(std.f32.from_bits(std.bytes.load_u32_le(c, 9u64)) - 0.80) < 1.0e-5
     assert p[0] == 84u8 && std.bytes.load_i32_le(p, 1u64) == 3
 }
+
+test "extended 32-byte live_bin decoder parses comp_input_db, gate_open, clipping, active apps zero-alloc" {
+    let b: Vec<u8> = []
+    b.push(71u8)
+    b.push(66u8)
+    b.push(1u8)
+    b.push(15u8)
+    push_u32_le(mut b, 4242u32)
+    push_f32_le(mut b, 9.5)
+    push_f32_le(mut b, 0.35)
+    push_u32_le(mut b, 3u32)
+    push_u32_le(mut b, 5u32)
+    push_f32_le(mut b, 0.25)
+    push_f32_le(mut b, 2.0)
+    push_u32_le(mut b, 48000u32)
+    push_u32_le(mut b, 96u32)
+    push_u32_le(mut b, 0u32)
+    // ch_cnt=1, mix_cnt=1, pad_cnt=0, ch_stride=32
+    b.push(1u8)
+    b.push(1u8)
+    b.push(0u8)
+    b.push(32u8)
+    // 32-byte channel record
+    push_u32_le(mut b, 7u32)
+    push_f32_le(mut b, 0.99)
+    push_f32_le(mut b, 0.95)
+    push_f32_le(mut b, -4.5)
+    push_f32_le(mut b, -1.2)
+    push_f32_le(mut b, -2.0)
+    push_f32_le(mut b, -14.0)
+    b.push(3u8) // gate_open (1) | is_clipping (2)
+    b.push(2u8) // active_app_count = 2
+    b.push(0u8)
+    b.push(0u8)
+    // 12-byte mix record
+    push_u32_le(mut b, 1u32)
+    push_f32_le(mut b, 0.50)
+    push_f32_le(mut b, 0.48)
+
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState { selected_channel_id: 7, cfg }
+    assert apply_live_bin_bytes(mut s, b)
+    assert s.ch_meters.len() == 1
+    assert s.ch_meters[0].channel_id == 7
+    assert giga_core.abs_f32(s.ch_meters[0].comp_input_db - (-14.0)) < 1.0e-4
+    assert s.ch_meters[0].gate_open && s.ch_meters[0].is_clipping
+    assert s.ch_meters[0].active_app_count == 2
+    assert !parse_live_bin_zero_alloc(mut s, b)
+}
+
+test "parity UI views (MiniMixer, MixEditor, MonitorPicker, 5-tab Settings, StudioPreset, Copy/Paste FX, Hotkey)" {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState { selected_channel_id: 7, cfg, daemon_online: true }
+
+    // Studio chain preset & Copy/Paste FX
+    apply_msg_pure(mut s, Msg.ApplyStudioPreset { idx: 0u64 })
+    assert s.cfg.channels[6].dsp.eq_enabled && s.cfg.channels[6].dsp.comp_enabled
+    apply_msg_pure(mut s, Msg.CopyChannelFx { id: 7 })
+    assert s.copied_dsp is .Some(_)
+    apply_msg_pure(mut s, Msg.PasteChannelFx { id: 1 })
+    assert s.cfg.channels[0].dsp.comp_enabled
+
+    // Duplicate pad
+    let pb = s.cfg.sound_pads.len()
+    apply_msg_pure(mut s, Msg.DuplicatePad { id: 1 })
+    assert s.cfg.sound_pads.len() == pb + 1
+
+    // Free-form hotkey formatting
+    let hk = format_recorded_hotkey(ui.KeyIn.F { n: 13 }, ui.Mods { ctrl: true, shift: true })
+    assert hk is .Some(s_hk) && s_hk == "Ctrl+Shift+F13"
+
+    // Headless draw MiniMixer window (horizontal + vertical)
+    s.mini_mixer_open = true
+    let w_mm = ui.Scene.open<Msg>(512, 640.0, 96.0)
+    let sh_mm = ui.FakeShell {}
+    let _ = w_mm.step_with(s, mut sh_mm, ui.OutlineText {}, draw_mini_mixer_window)
+    assert w_mm.slab.shown.find(ui.key("mini_root")) is .Some(_)
+    apply_msg_pure(mut s, Msg.ToggleMiniOrientation)
+    let _ = w_mm.step_with(s, mut sh_mm, ui.OutlineText {}, draw_mini_mixer_window)
+    assert w_mm.slab.shown.find(ui.key("mini_root")) is .Some(_)
+
+    // Headless draw MixEditor & MonitorPicker drawers
+    s.mix_editor_open = true
+    s.mix_editor_id = 1
+    let w_me = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+    let sh_me = ui.FakeShell {}
+    let _ = w_me.step_with(s, mut sh_me, ui.OutlineText {}, draw)
+    assert w_me.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("mixer_body").child("mod_split").child("mix_editor")) is .Some(_)
+    s.mix_editor_open = false
+
+    s.monitor_picker_open = true
+    let w_mp = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+    let sh_mp = ui.FakeShell {}
+    let _ = w_mp.step_with(s, mut sh_mp, ui.OutlineText {}, draw)
+    assert w_mp.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("mixer_body").child("mod_split").child("mon_picker")) is .Some(_)
+    s.monitor_picker_open = false
+
+    // Headless draw all 5 Settings sub-tabs
+    s.tab = Tab.Settings
+    for st in 0u8..5u8 {
+        s.settings_subtab = st
+        let w_s = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+        let sh_s = ui.FakeShell {}
+        let _ = w_s.step_with(s, mut sh_s, ui.OutlineText {}, draw)
+        assert w_s.slab.shown.find(ui.key("root")) is .Some(_)
+    }
+}

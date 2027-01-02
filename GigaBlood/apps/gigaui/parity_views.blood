@@ -1,0 +1,1264 @@
+/// GIGA-BLOOD Full Parity UI Modules (Mix Editor, Monitor & Smart Switch, Full Channel Inspector,
+/// Studio Chain Presets, Live EQ RTA + Band Editor, Compressor/De-Esser Visualizers, VST3 Rack,
+/// Free-Form Hotkey Recorder, Waveform Trim/Fade Canvas, Pop-Out Mini Mixer, and 5-Tab Settings).
+namespace gigaui
+
+// =========================================================================
+// 1. Studio Chain, EQ, Compressor & De-Esser Presets
+// =========================================================================
+
+pub fn apply_studio_chain_preset(mut d: giga_model.DspConfigModel, preset_idx: u64) {
+    giga_model.ensure_eight_bands(mut d)
+    d.master_bypass = false
+    d.de_esser_listen = false
+    match preset_idx {
+        0u64 => {
+            // Broadcast Voice Pro
+            d.gain_enabled = true; d.gain_db = 2.0; d.pan = 0.0; d.mono_downmix = true
+            d.noise_supp_enabled = true; d.high_pass_hz = 85.0; d.noise_strength = 0.80
+            d.gate_enabled = true; d.gate_threshold_db = -44.0; d.gate_attack_ms = 3.0; d.gate_hold_ms = 120.0; d.gate_release_ms = 180.0; d.gate_range_db = -36.0
+            d.eq_enabled = true
+            d.eq_bands[0] = giga_model.EqBandModel { enabled: true, filter_type: 5, frequency_hz: 80.0, gain_db: 0.0, q: 0.71 }
+            d.eq_bands[1] = giga_model.EqBandModel { enabled: true, filter_type: 0, frequency_hz: 120.0, gain_db: 2.0, q: 0.71 }
+            d.eq_bands[2] = giga_model.EqBandModel { enabled: true, filter_type: 1, frequency_hz: 320.0, gain_db: -2.5, q: 1.5 }
+            d.eq_bands[3] = giga_model.EqBandModel { enabled: true, filter_type: 1, frequency_hz: 850.0, gain_db: 0.0, q: 1.2 }
+            d.eq_bands[4] = giga_model.EqBandModel { enabled: true, filter_type: 1, frequency_hz: 2400.0, gain_db: 2.0, q: 1.2 }
+            d.eq_bands[5] = giga_model.EqBandModel { enabled: true, filter_type: 1, frequency_hz: 4800.0, gain_db: 2.5, q: 1.3 }
+            d.eq_bands[6] = giga_model.EqBandModel { enabled: true, filter_type: 2, frequency_hz: 10500.0, gain_db: 1.5, q: 0.71 }
+            d.eq_bands[7] = giga_model.EqBandModel { enabled: false, filter_type: 4, frequency_hz: 18000.0, gain_db: 0.0, q: 0.71 }
+            d.de_esser_enabled = true; d.de_esser_freq_hz = 6500.0; d.de_esser_thresh_db = -24.0; d.de_esser_range_db = 9.0; d.de_esser_bandwidth_q = 2.0; d.de_esser_split_band = true
+            d.comp_enabled = true; d.comp_threshold_db = -18.0; d.comp_ratio = 3.5; d.comp_attack_ms = 6.0; d.comp_release_ms = 110.0; d.comp_makeup_db = 3.0; d.comp_knee_db = 4.0; d.comp_sc_hpf_hz = 100.0; d.comp_mix = 1.0; d.comp_auto_makeup = false; d.comp_lookahead_ms = 2.0
+            d.limiter_enabled = true; d.limiter_ceiling_db = -1.0; d.limiter_release_ms = 60.0
+        }
+        1u64 => {
+            // Clean Mic
+            d.gain_enabled = false; d.gain_db = 0.0; d.pan = 0.0; d.mono_downmix = false
+            d.noise_supp_enabled = true; d.high_pass_hz = 80.0; d.noise_strength = 0.85
+            d.gate_enabled = true; d.gate_threshold_db = -46.0; d.gate_attack_ms = 4.0; d.gate_hold_ms = 140.0; d.gate_release_ms = 200.0; d.gate_range_db = -30.0
+            d.eq_enabled = false
+            d.de_esser_enabled = false
+            d.comp_enabled = true; d.comp_threshold_db = -16.0; d.comp_ratio = 2.2; d.comp_attack_ms = 10.0; d.comp_release_ms = 140.0; d.comp_makeup_db = 1.5; d.comp_knee_db = 6.0; d.comp_sc_hpf_hz = 90.0; d.comp_mix = 1.0; d.comp_auto_makeup = false; d.comp_lookahead_ms = 2.0
+            d.limiter_enabled = true; d.limiter_ceiling_db = -1.0; d.limiter_release_ms = 60.0
+        }
+        2u64 => {
+            // Warm Podcast
+            d.gain_enabled = true; d.gain_db = 1.5; d.pan = 0.0; d.mono_downmix = true
+            d.noise_supp_enabled = true; d.high_pass_hz = 70.0; d.noise_strength = 0.65
+            d.gate_enabled = true; d.gate_threshold_db = -48.0; d.gate_attack_ms = 5.0; d.gate_hold_ms = 160.0; d.gate_release_ms = 220.0; d.gate_range_db = -28.0
+            d.eq_enabled = true
+            d.eq_bands[0] = giga_model.EqBandModel { enabled: true, filter_type: 5, frequency_hz: 65.0, gain_db: 0.0, q: 0.71 }
+            d.eq_bands[1] = giga_model.EqBandModel { enabled: true, filter_type: 0, frequency_hz: 135.0, gain_db: 3.5, q: 0.71 }
+            d.eq_bands[2] = giga_model.EqBandModel { enabled: true, filter_type: 1, frequency_hz: 380.0, gain_db: -2.0, q: 1.4 }
+            d.eq_bands[4] = giga_model.EqBandModel { enabled: true, filter_type: 1, frequency_hz: 2800.0, gain_db: 1.5, q: 1.1 }
+            d.eq_bands[6] = giga_model.EqBandModel { enabled: true, filter_type: 2, frequency_hz: 9500.0, gain_db: 1.0, q: 0.71 }
+            d.de_esser_enabled = true; d.de_esser_freq_hz = 6200.0; d.de_esser_thresh_db = -26.0; d.de_esser_range_db = 8.0; d.de_esser_bandwidth_q = 2.0; d.de_esser_split_band = true
+            d.comp_enabled = true; d.comp_threshold_db = -20.0; d.comp_ratio = 4.0; d.comp_attack_ms = 5.0; d.comp_release_ms = 90.0; d.comp_makeup_db = 4.0; d.comp_knee_db = 5.0; d.comp_sc_hpf_hz = 110.0; d.comp_mix = 0.85; d.comp_auto_makeup = false; d.comp_lookahead_ms = 2.0
+            d.limiter_enabled = true; d.limiter_ceiling_db = -0.8; d.limiter_release_ms = 60.0
+        }
+        3u64 => {
+            // Music Bass & Sparkle
+            d.gain_enabled = false; d.noise_supp_enabled = false; d.gate_enabled = false; d.de_esser_enabled = false; d.comp_enabled = false
+            d.eq_enabled = true
+            d.eq_bands = giga_model.default_eq_bands()
+            d.eq_bands[1] = giga_model.EqBandModel { enabled: true, filter_type: 0, frequency_hz: 95.0, gain_db: 3.5, q: 0.71 }
+            d.eq_bands[2] = giga_model.EqBandModel { enabled: true, filter_type: 1, frequency_hz: 260.0, gain_db: -1.5, q: 1.2 }
+            d.eq_bands[5] = giga_model.EqBandModel { enabled: true, filter_type: 1, frequency_hz: 4500.0, gain_db: 1.5, q: 1.1 }
+            d.eq_bands[6] = giga_model.EqBandModel { enabled: true, filter_type: 2, frequency_hz: 11000.0, gain_db: 3.0, q: 0.71 }
+            d.limiter_enabled = true; d.limiter_ceiling_db = -0.5; d.limiter_release_ms = 80.0
+        }
+        _ => {
+            // Reset All Flat
+            d = giga_model.default_dsp()
+        }
+    }
+}
+
+pub fn apply_eq_preset(mut d: giga_model.DspConfigModel, idx: u64) {
+    d.eq_bands = giga_model.default_eq_bands()
+    d.eq_enabled = true
+    match idx {
+        0u64 => () // Flat
+        1u64 => {
+            // Voice Clarity
+            d.eq_bands[0].enabled = true; d.eq_bands[0].frequency_hz = 80.0
+            d.eq_bands[2].gain_db = -2.5; d.eq_bands[2].frequency_hz = 300.0
+            d.eq_bands[4].gain_db = 2.0; d.eq_bands[4].frequency_hz = 2200.0
+            d.eq_bands[5].gain_db = 3.0; d.eq_bands[5].frequency_hz = 5000.0
+            d.eq_bands[6].gain_db = 1.5; d.eq_bands[6].frequency_hz = 11000.0
+        }
+        2u64 => {
+            // Radio Bass
+            d.eq_bands[0].enabled = true; d.eq_bands[0].frequency_hz = 65.0
+            d.eq_bands[1].gain_db = 4.0; d.eq_bands[1].frequency_hz = 115.0
+            d.eq_bands[2].gain_db = -3.0; d.eq_bands[2].frequency_hz = 380.0
+            d.eq_bands[5].gain_db = 2.5; d.eq_bands[5].frequency_hz = 4200.0
+        }
+        _ => {
+            // Hi-Fi Smile
+            d.eq_bands[1].gain_db = 3.5; d.eq_bands[1].frequency_hz = 95.0
+            d.eq_bands[3].gain_db = -1.5; d.eq_bands[3].frequency_hz = 900.0
+            d.eq_bands[6].gain_db = 3.5; d.eq_bands[6].frequency_hz = 10500.0
+        }
+    }
+}
+
+pub fn apply_comp_preset(mut d: giga_model.DspConfigModel, idx: u64) {
+    d.comp_enabled = true
+    match idx {
+        0u64 => {
+            // Gentle Leveler
+            d.comp_threshold_db = -16.0; d.comp_ratio = 2.0; d.comp_knee_db = 6.0
+            d.comp_attack_ms = 12.0; d.comp_release_ms = 150.0; d.comp_makeup_db = 1.5
+            d.comp_sc_hpf_hz = 90.0; d.comp_mix = 1.0; d.comp_lookahead_ms = 2.0
+        }
+        1u64 => {
+            // Broadcast Voice
+            d.comp_threshold_db = -18.0; d.comp_ratio = 3.5; d.comp_knee_db = 4.0
+            d.comp_attack_ms = 6.0; d.comp_release_ms = 110.0; d.comp_makeup_db = 3.0
+            d.comp_sc_hpf_hz = 100.0; d.comp_mix = 1.0; d.comp_lookahead_ms = 2.0
+        }
+        _ => {
+            // Podcast Punch (Parallel)
+            d.comp_threshold_db = -24.0; d.comp_ratio = 6.0; d.comp_knee_db = 3.0
+            d.comp_attack_ms = 3.0; d.comp_release_ms = 80.0; d.comp_makeup_db = 5.0
+            d.comp_sc_hpf_hz = 120.0; d.comp_mix = 0.65; d.comp_lookahead_ms = 2.5
+        }
+    }
+}
+
+pub fn apply_deesser_preset(mut d: giga_model.DspConfigModel, idx: u64) {
+    d.de_esser_enabled = true
+    d.de_esser_split_band = true
+    match idx {
+        0u64 => { d.de_esser_freq_hz = 6500.0; d.de_esser_thresh_db = -20.0; d.de_esser_range_db = 6.0; d.de_esser_bandwidth_q = 2.2 }
+        1u64 => { d.de_esser_freq_hz = 6200.0; d.de_esser_thresh_db = -25.0; d.de_esser_range_db = 10.0; d.de_esser_bandwidth_q = 2.0 }
+        _ => { d.de_esser_freq_hz = 5800.0; d.de_esser_thresh_db = -30.0; d.de_esser_range_db = 15.0; d.de_esser_bandwidth_q = 1.6 }
+    }
+}
+
+// =========================================================================
+// 2. Free-Form Hotkey Recorder & Conflict Helpers
+// =========================================================================
+
+pub fn format_recorded_hotkey(key: ui.KeyIn, mods: ui.Mods) -> Option<str> {
+    let k_str = match key {
+        ui.KeyIn.F { n } => "F${n}"
+        ui.KeyIn.Space => "Space"
+        ui.KeyIn.Insert => "Insert"
+        ui.KeyIn.Delete => "Delete"
+        ui.KeyIn.Home => "Home"
+        ui.KeyIn.End => "End"
+        ui.KeyIn.PageUp => "PageUp"
+        ui.KeyIn.PageDown => "PageDown"
+        ui.KeyIn.Up => "Up"
+        ui.KeyIn.Down => "Down"
+        ui.KeyIn.Left => "Left"
+        ui.KeyIn.Right => "Right"
+        ui.KeyIn.Char { ch } => {
+            if ch >= 97u32 && ch <= 122u32 {
+                let up = (ch - 32u32).to_u8()
+                let b: [u8; 1] = [up]
+                (try std.text.from_utf8_slice(b)).ok() ?? ""
+            } else if (ch >= 65u32 && ch <= 90u32) || (ch >= 48u32 && ch <= 57u32) {
+                let b: [u8; 1] = [ch.to_u8()]
+                (try std.text.from_utf8_slice(b)).ok() ?? ""
+            } else {
+                ""
+            }
+        }
+        _ => ""
+    }
+    if k_str.is_empty() { return .None }
+    let out = ""
+    if mods.ctrl { out.push("Ctrl+") }
+    if mods.opt { out.push("Alt+") }
+    if mods.shift { out.push("Shift+") }
+    out.push(k_str)
+    .Some(out)
+}
+
+pub fn is_hotkey_combo_failed(s: AppState, combo: str) -> bool {
+    if combo.trim().is_empty() || s.failed_hotkey_ids.is_empty() { return false }
+    let bindings = giga_model.collect_hotkey_bindings(s.cfg)
+    for i in 0u64..bindings.len() {
+        if std.text.eq_ignore_ascii_case(bindings[i].combo, combo.trim()) {
+            if s.failed_hotkey_ids.contains(bindings[i].hotkey_id) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn draw_hotkey_recorder(
+    s: AppState,
+    mut v: ui.View<Msg>,
+    key: str,
+    target_kind: u8,
+    target_id: i32,
+    current_combo: str,
+) {
+    let recording = s.hk_rec_target == target_kind && s.hk_rec_id == target_id
+    let conflict = !recording && is_hotkey_combo_failed(s, current_combo)
+    let lbl = if recording {
+        "Press any key combo... (Esc cancel)"
+    } else if current_combo.is_empty() {
+        "Click to bind hotkey"
+    } else {
+        current_combo.clone()
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(if recording { col_teal_dim() } else if conflict { ui.Color.from_rgb(0x4A1E22u32, 1.0) } else { col_card() }),
+        border: .Some(if recording { col_teal() } else if conflict { col_red() } else { col_border_subtle() }),
+        border_w: 1.0,
+        radius: 7.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+        color: .Some(if recording { col_teal() } else if conflict { col_red() } else if current_combo.is_empty() { col_text_muted() } else { col_text_primary() }),
+        font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO),
+        hover_bg: .Some(col_card_hover()),
+    })
+
+    v.row(key, ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+        v.button_styled("btn", lbl, st, if recording { Msg.CancelHotkeyRecord } else { Msg.StartHotkeyRecord { kind: target_kind, id: target_id } })
+        if recording {
+            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                match ev.kind {
+                    ui.InputKind.Key { key: k, repeat } => {
+                        if repeat { return .Take }
+                        if k == ui.KeyIn.Escape {
+                            return .Send(Msg.CancelHotkeyRecord)
+                        }
+                        if k == ui.KeyIn.Backspace {
+                            return .Send(Msg.CommitRecordedHotkey { combo: "" })
+                        }
+                        if format_recorded_hotkey(k, ev.mods) is .Some(combo) {
+                            return .Send(Msg.CommitRecordedHotkey { combo })
+                        }
+                        .Take
+                    }
+                    ui.InputKind.Text { text } => {
+                        let t = text.trim()
+                        if t.len() == 1u64 {
+                            let b = t.byte(0u64)
+                            if (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) {
+                                if format_recorded_hotkey(ui.KeyIn.Char { ch: b.to_u32() }, ev.mods) is .Some(combo) {
+                                    return .Send(Msg.CommitRecordedHotkey { combo })
+                                }
+                            }
+                        }
+                        .Take
+                    }
+                    _ => .Pass
+                }
+            })
+        }
+        if !current_combo.is_empty() && !recording {
+            giga_btn(mut v, "clr", "Clear", .Ghost, Msg.ClearHotkeyBinding { kind: target_kind, id: target_id })
+        }
+        if conflict {
+            giga_badge(mut v, "conf", "IN USE", false)
+        }
+    }
+}
+
+// =========================================================================
+// 3. Channel Icon & Accent Swatch Helpers
+// =========================================================================
+
+pub fn channel_icon_preset(idx: u64) -> str {
+    match idx {
+        0u64 => "System"
+        1u64 => "Game"
+        2u64 => "Browser"
+        3u64 => "Discord"
+        4u64 => "Music"
+        5u64 => "Soundboard"
+        6u64 => "Mic"
+        7u64 => "Headphones"
+        8u64 => "Broadcast"
+        _ => "Stream"
+    }
+}
+
+pub fn mix_icon_preset(idx: u64) -> str {
+    match idx {
+        0u64 => "Headphones"
+        1u64 => "Broadcast"
+        2u64 => "Stream"
+        _ => "Mic"
+    }
+}
+
+pub fn channel_swatch_hex(idx: u64) -> str {
+    match idx {
+        0u64 => "#295C78"
+        1u64 => "#6E3538"
+        2u64 => "#5A3F7A"
+        3u64 => "#5865F2"
+        4u64 => "#9F2D3B"
+        5u64 => "#C26119"
+        6u64 => "#3B67D6"
+        _ => "#1A7A68"
+    }
+}
+
+pub fn all_sb_categories(cfg: giga_model.MixerConfig) -> Vec<str> {
+    let out: Vec<str> = ["Main", "Memes", "Alerts", "SFX"]
+    for i in 0u64..cfg.settings.soundboard_categories.len() {
+        let cat = cfg.settings.soundboard_categories[i].trim()
+        if cat.is_empty() { continue }
+        let dup = for j in 0u64..out.len() {
+            if std.text.eq_ignore_ascii_case(out[j], cat) { break true }
+        } else { false }
+        if !dup { out.push(cat) }
+    }
+    for i in 0u64..cfg.sound_pads.len() {
+        let cat = cfg.sound_pads[i].bank.trim()
+        if cat.is_empty() { continue }
+        let dup = for j in 0u64..out.len() {
+            if std.text.eq_ignore_ascii_case(out[j], cat) { break true }
+        } else { false }
+        if !dup { out.push(cat) }
+    }
+    out
+}
+
+pub fn sb_pad_matches_cat_filter(cfg: giga_model.MixerConfig, pad: giga_model.SoundPadModel, filter_idx: u64, search: str) -> bool {
+    let q = std.text.ascii_lower_str(search.trim())
+    if !q.is_empty() {
+        let nm = std.text.ascii_lower_str(pad.name)
+        let fp = std.text.ascii_lower_str(pad.file_path)
+        if !nm.contains(q) && !fp.contains(q) { return false }
+    }
+    if filter_idx == 0u64 { return true }
+    let cats = all_sb_categories(cfg)
+    let want_idx = filter_idx - 1u64
+    if want_idx >= cats.len() { return true }
+    std.text.eq_ignore_ascii_case(pad.bank, cats[want_idx])
+}
+
+// =========================================================================
+// 4. Mix Editor Drawer (Rename, Icon, Vol, USB Mic, Multi-Outputs, Hotkey, Delete)
+// =========================================================================
+
+pub fn draw_mix_editor_drawer(s: AppState, mut v: ui.View<Msg>) {
+    let found_idx: i32 = -1
+    for i in 0u64..s.cfg.mixes.len() {
+        if s.cfg.mixes[i].id == s.mix_editor_id { found_idx = i.to_i32(); break }
+    }
+    if found_idx < 0 { return }
+    let m = s.cfg.mixes[found_idx.to_u64()]
+    let mid = m.id
+    let max_vol: f32 = if s.cfg.settings.allow_volume_boost { 1.5 } else { 1.0 }
+
+    let title_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(15.0, ui.FACE_BOLD)))
+    let sec_st = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.sized(10.5, ui.FACE_BOLD)))
+    let muted_st = v.style(ui.Style.plain().with_color(col_text_secondary()).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)))
+    let drawer_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1C1C1Cu32, 1.0)),
+        border: .Some(col_teal().with_alpha(0.55)),
+        border_w: 1.0,
+        radius: 12.0,
+        pad: ui.Insets.all(14.0),
+    })
+
+    v.col("mix_editor", ui.Box { w: .Fixed { pt: 368.0 }, h: .Fill, gap: 10.0, style: drawer_st }) { mut v =>
+        v.row("me_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+            v.text("me_t", "Edit Mix — ${m.name}", title_st)
+            giga_btn(mut v, "me_cls", "X", .Ghost, .CloseFxDrawer)
+        }
+
+        v.scroll("me_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+            giga_card(mut v, "me_id_card", false) { mut v =>
+                v.text("me_nm_l", "MIX NAME", sec_st)
+                v.row("me_nm_r", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    ui.kit.field(mut v, "me_nm_tf", "Mix Name", s.tf_mix_name, .Dark) { move ch => Msg.EditTextField { field_id: 2u8, change: move ch } }
+                    giga_btn(mut v, "me_nm_ok", "Apply", .Teal, .CommitMixName { id: mid })
+                }
+                v.text("me_ico_l", "ICON", sec_st)
+                v.row("me_icos", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    for ii in 0u64..4u64 {
+                        let ic = mix_icon_preset(ii)
+                        let active = m.icon_kind == ic
+                        giga_btn(mut v, "me_ic_$ii", ic, if active { .Teal } else { .Card }, .SetMixIcon { id: mid, icon: ic.clone() })
+                    }
+                }
+            }
+
+            giga_card(mut v, "me_vol_card", false) { mut v =>
+                v.text("me_vl", "MASTER LEVEL & VIRTUAL MIC", sec_st)
+                giga_param_slider(mut v, "me_sl", "Mix Master", "${pct_int(m.master_volume)}%", m.master_volume, 0.0, max_vol, 0.02, 304.0, !m.muted) { nv => Msg.SetMixVol { id: mid, vol: nv } }
+                ui.kit.switch(mut v, "me_mut_sw", "Mute Entire Mix", m.muted, .ToggleMixMute { id: mid }, .Dark)
+                ui.kit.switch(mut v, "me_usb_sw", "Publish as BSS Virtual USB Mic", m.use_usb_virtual_mic, .ToggleMixUsbMic { id: mid }, .Dark)
+                if m.use_usb_virtual_mic {
+                    v.text("me_usb_h", "Appears in Discord / OBS as '${m.name} (BSS Virtual Audio)'", muted_st)
+                }
+            }
+
+            giga_card(mut v, "me_out_card", false) { mut v =>
+                v.text("me_ol", "PHYSICAL OUTPUT DEVICES", sec_st)
+                let any_phys = false
+                for di in 0u64..s.devices.len() {
+                    let dev = s.devices[di]
+                    if dev.is_capture || dev.is_virtual { continue }
+                    any_phys = true
+                    let active = for oi in 0u64..m.output_device_ids.len() {
+                        if std.text.eq_ignore_ascii_case(m.output_device_ids[oi], dev.id) { break true }
+                    } else { false }
+                    ui.kit.switch(mut v, "me_dev_$di", flow_shorten(dev.name, 34u64), active, .ToggleMixOutputDevice { id: mid, dev_id: dev.id.clone() }, .Dark)
+                }
+                if !any_phys {
+                    v.text("me_no_dev", "No physical playback devices detected.", muted_st)
+                }
+            }
+
+            giga_card(mut v, "me_hk_card", false) { mut v =>
+                v.text("me_hkl", "GLOBAL MUTE HOTKEY", sec_st)
+                draw_hotkey_recorder(s, mut v, "me_hk_rec", 2u8, mid, m.mute_hotkey)
+            }
+
+            if s.cfg.mixes.len() > 1 {
+                giga_card(mut v, "me_del_card", false) { mut v =>
+                    v.text("me_dl", "REMOVE MIX", sec_st)
+                    if s.confirm_delete_mix_id == mid {
+                        v.row("me_del_c", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                            giga_btn(mut v, "me_del_yes", "Confirm Delete", .Danger, .DeleteMix { id: mid })
+                            giga_btn(mut v, "me_del_no", "Cancel", .Card, .CancelDeleteConfirm)
+                        }
+                    } else {
+                        giga_btn(mut v, "me_del_ask", "Delete Mix", .Danger, .AskDeleteMix { id: mid })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 5. Monitor Output, Sidetone & Smart Switch Drawer
+// =========================================================================
+
+pub fn draw_monitor_picker_drawer(s: AppState, mut v: ui.View<Msg>) {
+    let title_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(15.0, ui.FACE_BOLD)))
+    let sec_st = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.sized(10.5, ui.FACE_BOLD)))
+    let muted_st = v.style(ui.Style.plain().with_color(col_text_secondary()).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)))
+    let drawer_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1C1C1Cu32, 1.0)),
+        border: .Some(col_teal().with_alpha(0.55)),
+        border_w: 1.0,
+        radius: 12.0,
+        pad: ui.Insets.all(14.0),
+    })
+    let max_vol: f32 = if s.cfg.settings.allow_volume_boost { 1.5 } else { 1.0 }
+
+    v.col("mon_picker", ui.Box { w: .Fixed { pt: 368.0 }, h: .Fill, gap: 10.0, style: drawer_st }) { mut v =>
+        v.row("mp_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("mp_t", "Monitoring & Smart Switch", title_st)
+            giga_btn(mut v, "mp_cls", "X", .Ghost, .CloseFxDrawer)
+        }
+
+        v.scroll("mp_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+            // 1. Monitor Mix selector
+            giga_card(mut v, "mp_mix_card", false) { mut v =>
+                v.text("mp_ml", "LISTENING TO MIX", sec_st)
+                for mi in 0u64..s.cfg.mixes.len() {
+                    let mid = s.cfg.mixes[mi].id
+                    let active = mid == s.cfg.monitor_mix_id
+                    giga_btn(mut v, "mp_mx_$mid", s.cfg.mixes[mi].name, if active { .Teal } else { .Card }, .SelectMonitorMix { id: mid })
+                }
+                giga_param_slider(mut v, "mp_vol", "Monitor Volume", "${pct_int(s.cfg.monitor_volume)}%", s.cfg.monitor_volume, 0.0, max_vol, 0.02, 304.0, !s.cfg.monitor_muted) { nv => Msg.SetMonitorVol { vol: nv } }
+                ui.kit.switch(mut v, "mp_mut", "Mute Monitor Output", s.cfg.monitor_muted, .ToggleMonitorMute, .Dark)
+            }
+
+            // 2. Physical Output Device selector (updates PreferredMonitorDeviceId!)
+            giga_card(mut v, "mp_dev_card", false) { mut v =>
+                v.row("mp_dl_r", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("mp_dl", "MONITOR OUTPUT DEVICE", sec_st)
+                    giga_btn(mut v, "mp_ref", "Refresh", .Ghost, .RefreshLive)
+                }
+                if !s.cfg.preferred_monitor_device_id.is_empty() && !std.text.eq_ignore_ascii_case(s.cfg.preferred_monitor_device_id, s.cfg.monitor_device_id) {
+                    v.text("mp_pref_hint", "Preferred headset offline — auto-restores when connected.", muted_st)
+                }
+                for di in 0u64..s.devices.len() {
+                    let dev = s.devices[di]
+                    if dev.is_capture || dev.is_virtual { continue }
+                    let is_cur = std.text.eq_ignore_ascii_case(dev.id, s.cfg.monitor_device_id)
+                    let tag = if is_cur { "* ${flow_shorten(dev.name, 30u64)}" } else { flow_shorten(dev.name, 32u64) }
+                    giga_btn(mut v, "mp_d_$di", tag, if is_cur { .Teal } else { .Card }, .SelectMonitorDevice { dev_id: dev.id.clone() })
+                }
+            }
+
+            // 3. Hardware Sidetone Live State & Toggle
+            giga_card(mut v, "mp_st_card", false) { mut v =>
+                v.row("mp_st_h", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("mp_st_l", "HARDWARE SIDETONE", sec_st)
+                    let st_txt = if s.sidetone_state == 1 { "MUTED" } else if s.sidetone_state == 0 { "AUDIBLE" } else { "N/A" }
+                    giga_badge(mut v, "mp_st_b", st_txt, s.sidetone_state == 1)
+                }
+                v.row("mp_st_btns", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    giga_btn(mut v, "mp_st_m", "Mute Sidetone", .Card, .SetSidetoneMuted { muted: true })
+                    giga_btn(mut v, "mp_st_u", "Unmute", .Ghost, .SetSidetoneMuted { muted: false })
+                }
+            }
+
+            // 4. Smart Switch Priority Failover
+            giga_card(mut v, "mp_ss_card", s.cfg.settings.smart_switch_enabled) { mut v =>
+                v.text("mp_ss_l", "SMART SWITCH PRIORITY", sec_st)
+                ui.kit.switch(mut v, "mp_ss_sw", "Auto-switch to highest-priority connected output", s.cfg.settings.smart_switch_enabled, .ToggleSmartSwitch, .Dark)
+                for pi in 0u64..s.cfg.settings.smart_switch_priority_ids.len() {
+                    let did = s.cfg.settings.smart_switch_priority_ids[pi]
+                    let dname = resolve_device_label(s.devices, did)
+                    v.row("mp_ssp_$pi", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 4.0 }) { mut v =>
+                        v.text("n", "${pi + 1}. ${flow_shorten(dname, 20u64)}", muted_st)
+                        v.row("b", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                            if pi > 0u64 { giga_btn(mut v, "up", "Up", .Ghost, .SmartSwitchMove { idx: pi, delta: -1 }) }
+                            if pi + 1u64 < s.cfg.settings.smart_switch_priority_ids.len() { giga_btn(mut v, "dn", "Dn", .Ghost, .SmartSwitchMove { idx: pi, delta: 1 }) }
+                            giga_btn(mut v, "rm", "x", .Danger, .SmartSwitchRemove { idx: pi })
+                        }
+                    }
+                }
+                v.text("mp_ss_add_l", "Add connected output to priority list:", muted_st)
+                for di in 0u64..s.devices.len() {
+                    let dev = s.devices[di]
+                    if dev.is_capture || dev.is_virtual { continue }
+                    let in_list = for pi in 0u64..s.cfg.settings.smart_switch_priority_ids.len() {
+                        if std.text.eq_ignore_ascii_case(s.cfg.settings.smart_switch_priority_ids[pi], dev.id) { break true }
+                    } else { false }
+                    if !in_list {
+                        giga_btn(mut v, "mp_ssa_$di", "+ ${flow_shorten(dev.name, 28u64)}", .Ghost, .SmartSwitchAdd { dev_id: dev.id.clone() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 6. Full Editable Channel Inspector Drawer
+// =========================================================================
+
+pub fn draw_channel_inspector_full(s: AppState, mut v: ui.View<Msg>) {
+    let idx_opt = find_channel_by_id(s.cfg, s.selected_channel_id)
+    let .Some(idx) = idx_opt else { return }
+    let ch = s.cfg.channels[idx]
+    let cid = ch.id
+    let ch_col = parse_hex_color(ch.accent_hex, ui.Color.from_rgb(0x2B5B84u32, 1.0))
+    let meter = find_ch_meter(s.ch_meters, cid)
+
+    let title_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(15.0, ui.FACE_BOLD)))
+    let sec_st = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.sized(10.5, ui.FACE_BOLD)))
+    let muted_st = v.style(ui.Style.plain().with_color(col_text_secondary()).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)))
+    let drawer_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1C1C1Cu32, 1.0)),
+        border: .Some(col_border_subtle()),
+        border_w: 1.0,
+        radius: 12.0,
+        pad: ui.Insets.all(14.0),
+    })
+    let badge_st = v.style(ui.Style { bg: .Some(ch_col), radius: 9.0 })
+
+    v.col("ch_inspector", ui.Box { w: .Fixed { pt: 368.0 }, h: .Fill, gap: 10.0, style: drawer_st }) { mut v =>
+        v.row("insp_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+            v.row("insp_hl", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("insp_ico", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: badge_st }) { mut v =>
+                    draw_cat_glyph(mut v, "insp_cg", ch.icon_kind, cid, ui.Color.from_rgb(0xFFFFFFu32, 0.96), 21.0)
+                }
+                v.col("insp_ht", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("insp_nm", ch.name, title_st)
+                    v.text("insp_src", giga_model.channel_source_label(ch.source_type), muted_st)
+                }
+            }
+            v.row("insp_hr", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                if meter.is_clipping {
+                    giga_badge(mut v, "insp_clip", "CLIP", false)
+                }
+                giga_btn(mut v, "insp_cls", "X", .Ghost, .CloseFxDrawer)
+            }
+        }
+
+        // Live L/R Meter strip
+        v.col("insp_meters", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            draw_giga_meter(mut v, "insp_ml", meter.post_peak_l, 336.0)
+            draw_giga_meter(mut v, "insp_mr", meter.post_peak_r, 336.0)
+        }
+
+        v.scroll("insp_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+            // Rename & Source Type
+            giga_card(mut v, "insp_id_card", false) { mut v =>
+                v.text("in_nm_l", "CHANNEL NAME", sec_st)
+                v.row("in_nm_r", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    ui.kit.field(mut v, "in_nm_tf", "Channel Name", s.tf_ch_name, .Dark) { move chg => Msg.EditTextField { field_id: 0u8, change: move chg } }
+                    giga_btn(mut v, "in_nm_ok", "Apply", .Teal, .CommitChannelName { id: cid })
+                }
+                v.text("in_src_l", "AUDIO SOURCE TYPE", sec_st)
+                let src_ids: [i32; 5] = [0, 1, 2, 3, 4]
+                let src_lbls: [str; 5] = ["Apps", "Mic", "Loopback", "Soundbd", "System"]
+                v.row("in_src_r", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    for si in 0u64..5u64 {
+                        let st_v = src_ids[si]
+                        sb_mini_btn(mut v, "in_st_$si", src_lbls[si], if ch.source_type == st_v { .Teal } else { .Ghost }, .SetChannelSourceType { id: cid, source_type: st_v })
+                    }
+                }
+            }
+
+            // Hardware Device Picker (for Microphone or Virtual Loopback)
+            if ch.source_type == 1 || ch.source_type == 2 {
+                let want_cap = ch.source_type == 1
+                giga_card(mut v, "insp_dev_card", false) { mut v =>
+                    v.text("in_dev_l", if want_cap { "MICROPHONE HARDWARE DEVICE" } else { "LOOPBACK RENDER DEVICE" }, sec_st)
+                    for di in 0u64..s.devices.len() {
+                        let dev = s.devices[di]
+                        if dev.is_capture != want_cap { continue }
+                        let sel = std.text.eq_ignore_ascii_case(dev.id, ch.device_id)
+                        giga_btn(mut v, "in_d_$di", flow_shorten(dev.name, 34u64), if sel { .Teal } else { .Card }, .SetChannelDevice { id: cid, dev_id: dev.id.clone() })
+                    }
+                }
+            }
+
+            // Routed Apps Picker (for Apps channels)
+            if ch.source_type == 0 {
+                giga_card(mut v, "insp_apps", false) { mut v =>
+                    v.row("in_a_h", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.text("insp_a_lbl", "ASSIGNED APPS (${ch.process_names.len()})", sec_st)
+                        sb_mini_btn(mut v, "in_a_pick", if s.app_picker_open { "Hide Picker" } else { "+ Add App" }, .Teal, .ToggleAppPicker)
+                    }
+                    if ch.process_names.is_empty() {
+                        v.text("insp_a_none", "No apps assigned. Click '+ Add App' or route Windows apps to '${ch.name} (BSS Virtual Audio)'.", muted_st)
+                    } else {
+                        for pi in 0u64..ch.process_names.len() {
+                            let pn = ch.process_names[pi]
+                            v.row("in_ap_$pi", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                v.text("n", pn, muted_st)
+                                sb_mini_btn(mut v, "rm", "x", .Danger, .RemoveChannelApp { id: cid, exe: pn.clone() })
+                            }
+                        }
+                    }
+                    if s.app_picker_open {
+                        v.row("in_cust_r", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                            ui.kit.field(mut v, "in_app_tf", "Filter or enter app.exe...", s.tf_ch_app, .Dark) { move chg => Msg.EditTextField { field_id: 1u8, change: move chg } }
+                            giga_btn(mut v, "in_app_add", "Add", .Teal, .AddCustomChannelApp { id: cid })
+                        }
+                        let q = std.text.ascii_lower_str(s.tf_ch_app.value.trim())
+                        if !s.sessions.is_empty() {
+                            v.text("in_ses_l", "RUNNING AUDIO APPS", sec_st)
+                            let shown: u64 = 0u64
+                            for si in 0u64..s.sessions.len() {
+                                if shown >= 8u64 { break }
+                                let pn = s.sessions[si].process_name
+                                if pn.is_empty() { continue }
+                                if !q.is_empty() && !std.text.ascii_lower_str(pn).contains(q) { continue }
+                                giga_btn(mut v, "in_ses_$si", "+ $pn", .Card, .AddChannelApp { id: cid, exe: pn.clone() })
+                                shown += 1u64
+                            }
+                        }
+                        if !s.installed_apps.is_empty() {
+                            v.text("in_inst_l", "INSTALLED APPS", sec_st)
+                            let shown: u64 = 0u64
+                            for ii in 0u64..s.installed_apps.len() {
+                                if shown >= 8u64 { break }
+                                let app = s.installed_apps[ii]
+                                if !q.is_empty() && !std.text.ascii_lower_str(app.name).contains(q) && !std.text.ascii_lower_str(app.exe).contains(q) { continue }
+                                giga_btn(mut v, "in_ia_$ii", "+ ${flow_shorten(app.name, 20u64)} (${app.exe})", .Ghost, .AddChannelApp { id: cid, exe: app.exe.clone() })
+                                shown += 1u64
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Icon, Accent Color & Custom Artwork
+            giga_card(mut v, "insp_style", false) { mut v =>
+                v.text("in_ic_l", "ICON & ACCENT COLOR", sec_st)
+                v.row("in_ic_r1", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    for ii in 0u64..5u64 {
+                        let ic = channel_icon_preset(ii)
+                        let active = ch.icon_kind == ic
+                        sb_mini_btn(mut v, "in_ic_$ii", ic, if active { .Teal } else { .Ghost }, .SetChannelIcon { id: cid, icon: ic.clone() })
+                    }
+                }
+                v.row("in_ic_r2", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    for ii in 5u64..10u64 {
+                        let ic = channel_icon_preset(ii)
+                        let active = ch.icon_kind == ic
+                        sb_mini_btn(mut v, "in_ic_$ii", ic, if active { .Teal } else { .Ghost }, .SetChannelIcon { id: cid, icon: ic.clone() })
+                    }
+                }
+                v.row("in_sw", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    for si in 0u64..8u64 {
+                        let hx = channel_swatch_hex(si)
+                        let sc = parse_hex_color(hx, col_teal())
+                        let cur = std.text.eq_ignore_ascii_case(ch.accent_hex, hx)
+                        let sw_st = v.style(ui.Style {
+                            bg: .Some(sc),
+                            border: .Some(if cur { col_text_primary() } else { ui.Color.clear() }),
+                            border_w: if cur { 2.0 } else { 0.0 },
+                            corners: .Circle,
+                        })
+                        v.button_box("in_c_$si", "", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, sw_st, .SetChannelAccent { id: cid, hex: hx })
+                    }
+                }
+                v.row("in_img_r", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    giga_btn(mut v, "in_img_b", if ch.custom_image_path.is_empty() { "Set Artwork..." } else { "Change Artwork..." }, .Card, .BrowseChannelImage { id: cid })
+                    if !ch.custom_image_path.is_empty() {
+                        giga_btn(mut v, "in_img_c", "Clear", .Ghost, .ClearChannelImage { id: cid })
+                    }
+                }
+            }
+
+            // Mute Hotkey & Copy/Paste FX
+            giga_card(mut v, "insp_hk", false) { mut v =>
+                v.text("in_hkl", "MUTE HOTKEY", sec_st)
+                draw_hotkey_recorder(s, mut v, "in_hk_rec", 1u8, cid, ch.mute_hotkey)
+                v.row("insp_acts", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    giga_btn(mut v, "insp_fx", "Audio Effects", .Teal, .OpenChannelFx { id: cid })
+                    giga_btn(mut v, "insp_cp", "Copy FX", .Card, .CopyChannelFx { id: cid })
+                    if s.copied_dsp is .Some(_) {
+                        giga_btn(mut v, "insp_ps", "Paste FX", .Card, .PasteChannelFx { id: cid })
+                    }
+                }
+            }
+
+            if s.cfg.channels.len() > 1 {
+                giga_card(mut v, "insp_danger", false) { mut v =>
+                    v.text("insp_d_lbl", "REMOVE CHANNEL", sec_st)
+                    if s.confirm_delete_ch_id == cid {
+                        v.row("in_del_c", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                            giga_btn(mut v, "insp_del_yes", "Confirm Delete", .Danger, .DeleteChannel { id: cid })
+                            giga_btn(mut v, "insp_del_no", "Cancel", .Card, .CancelDeleteConfirm)
+                        }
+                    } else {
+                        giga_btn(mut v, "insp_del", "Delete Channel", .Danger, .AskDeleteChannel { id: cid })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 7. Compressor Curve, De-Esser Visualizer, Waveform Canvas & VST3 Rack
+// =========================================================================
+
+pub fn draw_comp_curve_canvas(d: giga_model.DspConfigModel, m: giga_model.ChannelMeterInfo, w: f32, mut v: ui.View<Msg>) {
+    let cw = giga_core.clamp_f32(w, 160.0, 460.0)
+    let box_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x141416u32, 1.0)),
+        border: .Some(col_border_subtle()),
+        border_w: 1.0,
+        radius: 7.0,
+    })
+    let active = d.comp_enabled && !d.master_bypass
+    v.canvas_static_styled("comp_curve_cv", ui.Size.new(cw, 96.0), box_st) { mut c =>
+        let bw = c.bounds.w - 22.0
+        let bh = c.bounds.h
+        let g_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0x242428u32, 1.0) }
+        c.line(ui.canvas.Pt.new(0.0, bh * 0.5), ui.canvas.Pt.new(bw, bh * 0.5), g_st)
+        c.line(ui.canvas.Pt.new(bw * 0.5, 0.0), ui.canvas.Pt.new(bw * 0.5, bh), g_st)
+        // Unity 1:1 reference line
+        c.line(ui.canvas.Pt.new(2.0, bh - 2.0), ui.canvas.Pt.new(bw - 2.0, 2.0), ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0x383840u32, 1.0) })
+
+        let thr = d.comp_threshold_db
+        let ratio = if d.comp_ratio > 1.0 { d.comp_ratio } else { 1.0 }
+        let knee = d.comp_knee_db
+        let slope = 1.0 - (1.0 / ratio)
+        let curve_st = ui.canvas.StrokeStyle { width: 2.0, ink: if active { col_teal() } else { col_text_muted() }, caps: ui.CAP_ROUND }
+
+        let prev = ui.canvas.Pt.new(2.0, bh - 2.0)
+        for si in 0u64..49u64 {
+            let frac = si.to_f32() / 48.0
+            let in_db = -60.0 + frac * 60.0
+            let over = in_db - thr
+            let gr: f32 = if knee > 0.05 && over > -knee * 0.5 && over < knee * 0.5 {
+                let x = over + knee * 0.5
+                -slope * (x * x) / (2.0 * knee)
+            } else if over > 0.0 {
+                -slope * over
+            } else {
+                0.0
+            }
+            let out_db = giga_core.clamp_f32(in_db + gr, -60.0, 0.0)
+            let px = 2.0 + frac * (bw - 4.0)
+            let py = bh - 2.0 - ((out_db + 60.0) / 60.0) * (bh - 4.0)
+            let cur = ui.canvas.Pt.new(px, py)
+            if si > 0u64 { c.line(prev, cur, curve_st) }
+            prev = cur
+        }
+
+        // Live operating input dot
+        if active && m.comp_input_db > -59.5 {
+            let inf = giga_core.clamp_f32((m.comp_input_db + 60.0) / 60.0, 0.0, 1.0)
+            let outf = giga_core.clamp_f32((m.comp_input_db + m.comp_gain_red_db + 60.0) / 60.0, 0.0, 1.0)
+            let dx = 2.0 + inf * (bw - 4.0)
+            let dy = bh - 2.0 - outf * (bh - 4.0)
+            c.line(ui.canvas.Pt.new(dx, dy), ui.canvas.Pt.new(dx + 0.1, dy), ui.canvas.StrokeStyle { width: 7.5, ink: col_amber(), caps: ui.CAP_ROUND })
+        }
+
+        // Vertical GR meter on right side
+        let gx = bw + 11.0
+        c.line(ui.canvas.Pt.new(gx, 6.0), ui.canvas.Pt.new(gx, bh - 6.0), ui.canvas.StrokeStyle { width: 6.0, ink: ui.Color.from_rgb(0x2A2A2Eu32, 1.0), caps: ui.CAP_ROUND })
+        let gr_mag = giga_core.clamp_f32(-m.comp_gain_red_db / 24.0, 0.0, 1.0)
+        if active && gr_mag > 0.01 {
+            c.line(ui.canvas.Pt.new(gx, 6.0), ui.canvas.Pt.new(gx, 6.0 + gr_mag * (bh - 12.0)), ui.canvas.StrokeStyle { width: 6.0, ink: col_amber(), caps: ui.CAP_ROUND })
+        }
+    }
+}
+
+pub fn draw_deesser_curve_canvas(d: giga_model.DspConfigModel, m: giga_model.ChannelMeterInfo, w: f32, mut v: ui.View<Msg>) {
+    let cw = giga_core.clamp_f32(w, 160.0, 460.0)
+    let box_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x141416u32, 1.0)),
+        border: .Some(col_border_subtle()),
+        border_w: 1.0,
+        radius: 7.0,
+    })
+    let active = d.de_esser_enabled && !d.master_bypass
+    v.canvas_static_styled("deess_curve_cv", ui.Size.new(cw, 96.0), box_st) { mut c =>
+        let bw = c.bounds.w - 22.0
+        let bh = c.bounds.h
+        let top_y: f32 = 14.0
+        c.line(ui.canvas.Pt.new(0.0, top_y), ui.canvas.Pt.new(bw, top_y), ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0x36363Cu32, 1.0) })
+
+        let log_min: f64 = 3.30103 // 2 kHz
+        let log_span: f64 = 0.90309 // 2 kHz .. 16 kHz
+        let fc = giga_core.clamp_f64(d.de_esser_freq_hz.to_f64(), 3200.0, 11500.0)
+        let q = giga_core.clamp_f64(d.de_esser_bandwidth_q.to_f64(), 0.5, 6.0)
+        let cut_db = if active {
+            let live_c = -m.de_esser_gain_red_db
+            if live_c > 0.5 { live_c } else { d.de_esser_range_db * 0.45 }
+        } else { 0.0 }
+        let curve_st = ui.canvas.StrokeStyle { width: 2.0, ink: if active { col_amber() } else { col_text_muted() }, caps: ui.CAP_ROUND }
+
+        let prev = ui.canvas.Pt.new(2.0, top_y)
+        for si in 0u64..49u64 {
+            let frac = si.to_f64() / 48.0
+            let f = std.f64.pow(10.0, log_min + frac * log_span)
+            let dist = std.f64.log10(f / fc) * q * 3.2
+            let shape = 1.0 / (1.0 + dist * dist)
+            let dip = (cut_db.to_f64() * shape) / 20.0
+            let px = (2.0 + frac * (bw - 4.0).to_f64()).to_f32()
+            let py = top_y + (dip * (bh - top_y - 8.0).to_f64()).to_f32()
+            let cur = ui.canvas.Pt.new(px, py)
+            if si > 0u64 { c.line(prev, cur, curve_st) }
+            prev = cur
+        }
+
+        // S-CUT vertical meter
+        let gx = bw + 11.0
+        c.line(ui.canvas.Pt.new(gx, 6.0), ui.canvas.Pt.new(gx, bh - 6.0), ui.canvas.StrokeStyle { width: 6.0, ink: ui.Color.from_rgb(0x2A2A2Eu32, 1.0), caps: ui.CAP_ROUND })
+        let gr_mag = giga_core.clamp_f32(-m.de_esser_gain_red_db / 20.0, 0.0, 1.0)
+        if active && gr_mag > 0.01 {
+            c.line(ui.canvas.Pt.new(gx, 6.0), ui.canvas.Pt.new(gx, 6.0 + gr_mag * (bh - 12.0)), ui.canvas.StrokeStyle { width: 6.0, ink: col_red(), caps: ui.CAP_ROUND })
+        }
+    }
+}
+
+pub fn draw_vst3_rack_card(s: AppState, ch: giga_model.ChannelModel, mut v: ui.View<Msg>) {
+    let cid = ch.id
+    let strong_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(13.5, ui.FACE_SEMIBOLD)))
+    let muted_st = v.style(ui.Style.plain().with_color(col_text_secondary()).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)))
+    let sec_st = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.sized(10.5, ui.FACE_BOLD)))
+
+    giga_card(mut v, "fx_vst3_card", !ch.vst_slots.is_empty()) { mut v =>
+        v.row("vst_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+            v.row("vst_hl", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("vst_t", "VST3 Plugin Rack (Slots 1-4)", strong_st)
+                giga_badge(mut v, "vst_cnt", "${ch.vst_slots.len()} / 4 Loaded", !ch.vst_slots.is_empty())
+            }
+            v.row("vst_hr", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                giga_btn(mut v, "vst_scan", "Scan VST3 Plugins", .Card, .ScanVst3)
+                giga_btn(mut v, "vst_add_t", if s.vst_picker_open { "Hide Browser" } else { "+ Add VST3" }, .Teal, .ToggleVstPicker)
+            }
+        }
+
+        if ch.vst_slots.is_empty() {
+            v.text("vst_empty", "No VST3 plugins on this channel. Click 'Scan VST3 Plugins' or '+ Add VST3' to insert up to 4 native plugins.", muted_st)
+        } else {
+            for vi in 0u64..ch.vst_slots.len() {
+                let sl = ch.vst_slots[vi]
+                let sidx = sl.slot_index
+                let row_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(0x18181Au32, 1.0)),
+                    border: .Some(if sl.bypassed { col_border_subtle() } else { col_teal().with_alpha(0.55) }),
+                    border_w: 1.0,
+                    radius: 8.0,
+                    pad: ui.Insets.xy(10.0, 6.0),
+                })
+                v.row("vst_sl_$sidx", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0, style: row_st }) { mut v =>
+                    v.row("vl", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        giga_badge(mut v, "sn", "#${sidx + 1}", !sl.bypassed)
+                        v.col("vt", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                            v.text("vn", sl.name, strong_st)
+                            v.text("vv", sl.vendor, muted_st)
+                        }
+                    }
+                    v.row("vr", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                        sb_mini_btn(mut v, "byp", if sl.bypassed { "Bypassed" } else { "Active" }, if sl.bypassed { .Ghost } else { .Teal }, .ToggleVstBypass { ch_id: cid, slot_idx: sidx })
+                        sb_mini_btn(mut v, "ed", "Open UI", .Card, .OpenVstEditor { ch_id: cid, slot_idx: sidx })
+                        sb_mini_btn(mut v, "sv", "Save Preset", .Ghost, .SaveVstState { ch_id: cid, slot_idx: sidx })
+                        if sidx > 0 { sb_mini_btn(mut v, "up", "Up", .Ghost, .ReorderVst { ch_id: cid, slot_a: sidx, slot_b: sidx - 1 }) }
+                        if sidx < 3 { sb_mini_btn(mut v, "dn", "Dn", .Ghost, .ReorderVst { ch_id: cid, slot_a: sidx, slot_b: sidx + 1 }) }
+                        sb_mini_btn(mut v, "rm", "Remove", .Danger, .RemoveVstSlot { ch_id: cid, slot_idx: sidx })
+                    }
+                }
+            }
+        }
+
+        if s.vst_picker_open {
+            v.col("vst_pick_box", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                v.text("vp_l", "AVAILABLE VST3 PLUGINS (${s.scanned_vsts.len()})", sec_st)
+                ui.kit.field(mut v, "vp_srch", "Filter plugins by name or vendor...", s.tf_vst_search, .Dark) { move chg => Msg.EditTextField { field_id: 7u8, change: move chg } }
+                let q = std.text.ascii_lower_str(s.tf_vst_search.value.trim())
+                if s.scanned_vsts.is_empty() {
+                    v.text("vp_none", "Click 'Scan VST3 Plugins' to scan system VST3 directories.", muted_st)
+                } else {
+                    let shown: u64 = 0u64
+                    for si in 0u64..s.scanned_vsts.len() {
+                        if shown >= 12u64 { break }
+                        let vp = s.scanned_vsts[si]
+                        if !q.is_empty() && !std.text.ascii_lower_str(vp.name).contains(q) && !std.text.ascii_lower_str(vp.vendor).contains(q) { continue }
+                        v.row("vp_i_$si", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                            v.text("n", "${vp.name} — ${vp.vendor}", muted_st)
+                            sb_mini_btn(mut v, "add", "+ Insert", .Teal, .AddVstPlugin { ch_id: cid, scanned_idx: si })
+                        }
+                        shown += 1u64
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_pad_waveform_canvas(
+    pad: giga_model.SoundPadModel,
+    wf_opt: Option<giga_model.PadWaveformInfo>,
+    pst: giga_model.PadStateInfo,
+    w: f32,
+    mut v: ui.View<Msg>,
+) {
+    let cw = giga_core.clamp_f32(w, 220.0, 760.0)
+    let box_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x141416u32, 1.0)),
+        border: .Some(col_border_subtle()),
+        border_w: 1.0,
+        radius: 8.0,
+    })
+    let acc = parse_hex_color(pad.color_hex, col_teal())
+    v.canvas_static_styled("pad_wf_cv", ui.Size.new(cw, 74.0), box_st) { mut c =>
+        let bw = c.bounds.w
+        let bh = c.bounds.h
+        let mid = bh * 0.5
+        c.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(bw, mid), ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0x28282Eu32, 1.0) })
+
+        let dur: f32 = if wf_opt is .Some(wfi) && wfi.duration_sec > 0.01 {
+            wfi.duration_sec
+        } else if pst.duration_sec > 0.01 {
+            pst.duration_sec
+        } else {
+            1.0
+        }
+        let s_frac = giga_core.clamp_f32(pad.trim_start_sec / dur, 0.0, 0.99)
+        let e_frac = if pad.trim_end_sec > pad.trim_start_sec {
+            giga_core.clamp_f32(pad.trim_end_sec / dur, s_frac + 0.01, 1.0)
+        } else {
+            1.0
+        }
+
+        if wf_opt is .Some(wfi) && !wfi.peaks.is_empty() {
+            let n = wfi.peaks.len()
+            let step = bw / n.to_f32()
+            let bar_w = giga_core.clamp_f32(step * 0.72, 1.2, 4.0)
+            for i in 0u64..n {
+                let frac = i.to_f32() / n.to_f32()
+                let in_trim = frac >= s_frac && frac <= e_frac
+                let pk = giga_core.clamp_f32(wfi.peaks[i], 0.03, 1.0)
+                let hh = pk * (bh * 0.44)
+                let x = frac * bw + step * 0.5
+                let ink = if in_trim { acc } else { ui.Color.from_rgb(0x3C3C42u32, 0.55) }
+                c.line(ui.canvas.Pt.new(x, mid - hh), ui.canvas.Pt.new(x, mid + hh), ui.canvas.StrokeStyle { width: bar_w, ink, caps: ui.CAP_ROUND })
+            }
+        }
+
+        // Trim start & end markers
+        let sx = s_frac * bw
+        let ex = e_frac * bw
+        let mk_st = ui.canvas.StrokeStyle { width: 2.0, ink: col_amber() }
+        if s_frac > 0.005 { c.line(ui.canvas.Pt.new(sx, 2.0), ui.canvas.Pt.new(sx, bh - 2.0), mk_st) }
+        if e_frac < 0.995 { c.line(ui.canvas.Pt.new(ex, 2.0), ui.canvas.Pt.new(ex, bh - 2.0), mk_st) }
+
+        // Fade-in & Fade-out visual ramps
+        let fade_st = ui.canvas.StrokeStyle { width: 1.5, ink: col_teal().with_alpha(0.85) }
+        if pad.fade_in_sec > 0.01 {
+            let fx = giga_core.clamp_f32((pad.trim_start_sec + pad.fade_in_sec) / dur, s_frac, e_frac) * bw
+            c.line(ui.canvas.Pt.new(sx, bh - 4.0), ui.canvas.Pt.new(fx, 4.0), fade_st)
+        }
+        if pad.fade_out_sec > 0.01 {
+            let end_s = if pad.trim_end_sec > pad.trim_start_sec { pad.trim_end_sec } else { dur }
+            let fx = giga_core.clamp_f32((end_s - pad.fade_out_sec) / dur, s_frac, e_frac) * bw
+            c.line(ui.canvas.Pt.new(fx, 4.0), ui.canvas.Pt.new(ex, bh - 4.0), fade_st)
+        }
+
+        // Live playhead
+        if pst.is_playing {
+            let px = sx + giga_core.clamp_f32(pst.progress, 0.0, 1.0) * (ex - sx)
+            c.line(ui.canvas.Pt.new(px, 2.0), ui.canvas.Pt.new(px, bh - 2.0), ui.canvas.StrokeStyle { width: 2.2, ink: col_text_primary() })
+        }
+    }
+}
+
+// =========================================================================
+// 8. Pop-Out Mini Mixer Window (`WinId.MiniMixer`)
+// =========================================================================
+
+pub fn draw_mini_mixer_window(s: AppState, mut v: ui.View<Msg>) {
+    let horiz = s.cfg.settings.compact_window_horizontal
+    let max_vol: f32 = if s.cfg.settings.allow_volume_boost { 1.5 } else { 1.0 }
+    let root_st = v.style(ui.Style {
+        bg: .Some(col_canvas()),
+        border: .Some(col_window_crimson()),
+        border_w: 2.0,
+        pad: ui.Insets.all(10.0),
+    })
+    let title_st = v.style(ui.Style.plain().with_color(col_teal()).with_font(ui.Font.sized(13.0, ui.FACE_BOLD)))
+    let name_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(11.5, ui.FACE_MEDIUM)))
+    let card_st = v.style(ui.Style {
+        bg: .Some(col_card()),
+        border: .Some(col_border_subtle()),
+        border_w: 1.0,
+        radius: 8.0,
+        pad: ui.Insets.xy(8.0, 6.0),
+    })
+    let next_mix = next_monitor_mix_id(s.cfg, s.cfg.monitor_mix_id)
+    let mon_nm = mix_name_by_id(s.cfg, s.cfg.monitor_mix_id)
+
+    v.col("mini_root", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: root_st }) { mut v =>
+        v.row("mini_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
+            v.text("mt", "BSS Mini", title_st)
+            v.row("mact", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                sb_mini_btn(mut v, "mmix", mon_nm, .Card, .SelectMonitorMix { id: next_mix })
+                sb_mini_btn(mut v, "mmut", if s.cfg.monitor_muted { "Mon Muted" } else { "Mon Live" }, if s.cfg.monitor_muted { .Danger } else { .Ghost }, .ToggleMonitorMute)
+                sb_mini_btn(mut v, "mori", if horiz { "Vertical" } else { "Horizontal" }, .Ghost, .ToggleMiniOrientation)
+                sb_mini_btn(mut v, "mcls", "Close", .Ghost, .CloseMiniMixer)
+            }
+        }
+
+        if horiz {
+            v.scroll("mini_h_sc", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row("mini_row", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    for ci in 0u64..s.cfg.channels.len() {
+                        let ch = s.cfg.channels[ci]
+                        let cid = ch.id
+                        let m = find_ch_meter(s.ch_meters, cid)
+                        let pk = if m.post_peak_l > m.post_peak_r { m.post_peak_l } else { m.post_peak_r }
+                        v.col("mc_$cid", ui.Box { w: .Fixed { pt: 158.0 }, gap: 4.0, style: card_st }) { mut v =>
+                            v.row("mch_$cid", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                v.text("n", flow_shorten(ch.name, 12u64), name_st)
+                                sb_mini_btn(mut v, "m", if ch.muted { "M" } else { "On" }, if ch.muted { .Danger } else { .Ghost }, .ToggleChannelMute { id: cid })
+                            }
+                            draw_giga_meter(mut v, "mv_$cid", if ch.muted { 0.0 } else { pk }, 138.0)
+                            giga_param_slider(mut v, "ms_$cid", "", "${pct_int(ch.master_volume)}%", ch.master_volume, 0.0, max_vol, 0.02, 138.0, !ch.muted) { nv => Msg.SetChannelVol { id: cid, vol: nv } }
+                        }
+                    }
+                }
+            }
+        } else {
+            v.scroll("mini_v_sc", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+                for ci in 0u64..s.cfg.channels.len() {
+                    let ch = s.cfg.channels[ci]
+                    let cid = ch.id
+                    let m = find_ch_meter(s.ch_meters, cid)
+                    let pk = if m.post_peak_l > m.post_peak_r { m.post_peak_l } else { m.post_peak_r }
+                    v.col("mvc_$cid", ui.Box { w: .Fill, gap: 4.0, style: card_st }) { mut v =>
+                        v.row("mvch_$cid", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                            v.text("n", flow_shorten(ch.name, 16u64), name_st)
+                            sb_mini_btn(mut v, "m", if ch.muted { "Muted" } else { "Live" }, if ch.muted { .Danger } else { .Ghost }, .ToggleChannelMute { id: cid })
+                        }
+                        draw_giga_meter(mut v, "mvv_$cid", if ch.muted { 0.0 } else { pk }, 224.0)
+                        giga_param_slider(mut v, "mvs_$cid", "", "${pct_int(ch.master_volume)}%", ch.master_volume, 0.0, max_vol, 0.02, 224.0, !ch.muted) { nv => Msg.SetChannelVol { id: cid, vol: nv } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 9. Full 5-Tab Settings View (General, Audio Engine, Virtual Audio, Shortcuts & VST3, Backup & Info)
+// =========================================================================
+
+pub fn draw_settings_5tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32) {
+    let title_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(25.0, ui.FACE_BOLD)))
+    let strong_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(13.5, ui.FACE_SEMIBOLD)))
+    let kpi_st = v.style(ui.Style.plain().with_color(col_teal()).with_font(ui.Font.sized(20.0, ui.FACE_BOLD)))
+    let muted_st = v.style(ui.Style.plain().with_color(col_text_secondary()).with_font(ui.Font.sized(12.0, ui.FACE_REGULAR)))
+    let sec_st = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.sized(10.5, ui.FACE_BOLD)))
+    let outer_w = giga_core.clamp_f32(avail_w, 860.0, 1180.0)
+    let sr_khz = s.cfg.settings.sample_rate / 1000
+
+    v.col("set_wrap", ui.Box { w: .Fixed { pt: outer_w }, gap: 12.0 }) { mut v =>
+        v.row("set_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.col("set_hl", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                v.text("set_t", "Settings", title_st)
+                v.text("set_sub", "Audio engine, virtual USB audio, shortcuts, VST3 plugins, and profile backups", muted_st)
+            }
+            v.row("set_hr", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                giga_badge(mut v, "set_health", "${sr_khz} kHz • ${s.telemetry.audio_latency_ms} ms • ${s.telemetry.xrun_count} XRuns", true)
+                giga_btn(mut v, "set_save", if s.dirty { "Save *" } else { "Saved" }, if s.dirty { .Teal } else { .Card }, .SaveAndReload)
+            }
+        }
+
+        // 5-Tab Bar
+        let tab_names: [str; 5] = ["General", "Audio Engine", "Virtual Audio", "Shortcuts & VST3", "Backup & Info"]
+        v.row("set_tabs", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            for ti in 0u64..5u64 {
+                giga_btn(mut v, "stab_$ti", tab_names[ti], if s.settings_subtab == ti.to_u8() { .Teal } else { .Card }, .SelectSettingsTab { idx: ti.to_u8() })
+            }
+        }
+
+        match s.settings_subtab {
+            0u8 => {
+                // 1. General
+                giga_card(mut v, "set_gen_card", false) { mut v =>
+                    v.text("set_gen_h", "General & Startup Preferences", strong_st)
+                    ui.kit.switch(mut v, "sw_boot", "Launch Bettter Sound System on Windows Startup", s.cfg.settings.launch_on_startup, .ToggleLaunchStartup, .Dark)
+                    ui.kit.switch(mut v, "sw_min", "Start Minimized to System Tray", s.cfg.settings.start_minimized, .ToggleStartMinimized, .Dark)
+                    ui.kit.switch(mut v, "sw_tray_cls", "Minimize to System Tray on Window Close", s.cfg.settings.minimize_to_tray_on_close, .ToggleMinimizeToTray, .Dark)
+                    ui.kit.switch(mut v, "sw_boost", "Allow +6 dB Volume Boost (up to 150%)", s.cfg.settings.allow_volume_boost, .ToggleAllowBoost, .Dark)
+                    ui.kit.switch(mut v, "sw_ren", "Auto-Rename Virtual Microphones & Outputs", s.cfg.settings.auto_rename_virtual_mics, .ToggleAutoRenameMics, .Dark)
+                    ui.kit.switch(mut v, "sw_side", "Auto-Mute Hardware Microphone Sidetone", s.cfg.settings.auto_mute_hardware_sidetone, .ToggleAutoSidetone, .Dark)
+                    ui.kit.switch(mut v, "sw_rest", "Restore Windows App Audio Routing on Exit", s.cfg.settings.restore_app_routing_on_exit, .ToggleRestoreRoutes, .Dark)
+                    ui.kit.switch(mut v, "sw_ss", "Smart Switch Automatic Output Failover", s.cfg.settings.smart_switch_enabled, .ToggleSmartSwitch, .Dark)
+                }
+            }
+            1u8 => {
+                // 2. Audio Engine
+                v.row("kpi_row", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                    giga_card(mut v, "kpi_cpu", false) { mut v =>
+                        v.text("k1_l", "ENGINE DSP LOAD", muted_st)
+                        v.text("k1_v", "${s.telemetry.cpu_load_percent}%", kpi_st)
+                    }
+                    giga_card(mut v, "kpi_pcpu", false) { mut v =>
+                        v.text("k5_l", "PROCESS CPU", muted_st)
+                        v.text("k5_v", "${s.stats.cpu_percent}%", kpi_st)
+                    }
+                    giga_card(mut v, "kpi_lat", false) { mut v =>
+                        v.text("k2_l", "AUDIO LATENCY", muted_st)
+                        v.text("k2_v", "${s.telemetry.audio_latency_ms} ms", kpi_st)
+                    }
+                    giga_card(mut v, "kpi_xrun", false) { mut v =>
+                        v.text("k3_l", "BUFFER XRUNS", muted_st)
+                        v.text("k3_v", "${s.telemetry.xrun_count}", kpi_st)
+                    }
+                    giga_card(mut v, "kpi_ram", false) { mut v =>
+                        v.text("k4_l", "DAEMON MEMORY", muted_st)
+                        v.text("k4_v", "${s.stats.memory_mb.to_i64()} MB", kpi_st)
+                    }
+                }
+                giga_card(mut v, "set_engine_card", false) { mut v =>
+                    v.row("se_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.text("set_eng_h", "Audio Engine Format", strong_st)
+                        giga_btn(mut v, "se_rst", "Restart Audio Engine", .Teal, .RestartEngine)
+                    }
+                    v.row("set_sr_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("sr_l", "Sample Rate:", muted_st)
+                        let cur_sr = s.cfg.settings.sample_rate
+                        giga_btn(mut v, "sr_44", "44.1 kHz", if cur_sr == 44100 { .Teal } else { .Card }, .SetSampleRate { sr: 44100 })
+                        giga_btn(mut v, "sr_48", "48 kHz", if cur_sr == 48000 { .Teal } else { .Card }, .SetSampleRate { sr: 48000 })
+                        giga_btn(mut v, "sr_96", "96 kHz", if cur_sr == 96000 { .Teal } else { .Card }, .SetSampleRate { sr: 96000 })
+                    }
+                    v.row("set_bf_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("bf_l", "Buffer Size:", muted_st)
+                        let cur_bf = s.cfg.settings.buffer_frames
+                        giga_btn(mut v, "bf_96", "96 (2ms)", if cur_bf == 96 { .Teal } else { .Card }, .SetBufferFrames { bf: 96 })
+                        giga_btn(mut v, "bf_256", "256 (~5ms)", if cur_bf == 256 { .Teal } else { .Card }, .SetBufferFrames { bf: 256 })
+                        giga_btn(mut v, "bf_480", "480 (10ms)", if cur_bf == 480 { .Teal } else { .Card }, .SetBufferFrames { bf: 480 })
+                        giga_btn(mut v, "bf_512", "512 (~11ms)", if cur_bf == 512 { .Teal } else { .Card }, .SetBufferFrames { bf: 512 })
+                        giga_btn(mut v, "bf_960", "960 (20ms)", if cur_bf == 960 { .Teal } else { .Card }, .SetBufferFrames { bf: 960 })
+                    }
+                    v.text("se_hint", "Changing sample rate or buffer size automatically restarts the engine cleanly when you click Save or Restart Audio Engine.", muted_st)
+                }
+            }
+            2u8 => {
+                // 3. Virtual Audio
+                giga_card(mut v, "set_usb_card", s.stats.usb_driver_ok) { mut v =>
+                    v.row("su_h", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.row("su_hl", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            v.text("su_t", "BSS Virtual USB Audio Driver", strong_st)
+                            giga_badge(mut v, "su_b", if s.stats.usb_driver_ok { "INSTALLED" } else { "NOT INSTALLED" }, s.stats.usb_driver_ok)
+                        }
+                        v.row("su_hr", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                            giga_btn(mut v, "su_inst", "Install Virtual Audio Driver (UAC)", .Teal, .InstallUsbDriver)
+                            giga_btn(mut v, "su_reb", "Re-brand All Endpoints", .Card, .RebrandAllUsb)
+                            giga_btn(mut v, "su_ref", "Refresh Inventory", .Ghost, .RefreshUsbEndpoints)
+                        }
+                    }
+                    v.text("su_cnt", "Active Virtual Outputs: ${s.stats.active_usb_channels}  •  Active Virtual Mics: ${s.stats.active_usb_mics}", muted_st)
+                    v.text("su_inv_l", "PUBLISHED VIRTUAL ENDPOINTS (${s.usb_endpoints.len()})", sec_st)
+                    if s.usb_endpoints.is_empty() {
+                        v.text("su_none", "Click 'Refresh Inventory' to inspect live Windows endpoint IDs.", muted_st)
+                    } else {
+                        for ei in 0u64..s.usb_endpoints.len() {
+                            let ep = s.usb_endpoints[ei]
+                            let tag = if ep.kind == "mix" { "VIRTUAL MIC" } else { "VIRTUAL OUTPUT" }
+                            let st_txt = if ep.endpoint_id.is_empty() { "Attaching..." } else { flow_shorten(ep.endpoint_id, 42u64) }
+                            v.row("su_ep_$ei", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                v.text("n", "[$tag] ${ep.name} (BSS Virtual Audio)", muted_st)
+                                v.text("e", st_txt, sec_st)
+                            }
+                        }
+                    }
+                }
+            }
+            3u8 => {
+                // 4. Shortcuts & VST3
+                giga_card(mut v, "set_hk_card", false) { mut v =>
+                    v.text("shk_t", "Global Keyboard Shortcuts", strong_st)
+                    v.text("shk_l1", "STOP ALL SOUNDBOARD SOUNDS", sec_st)
+                    draw_hotkey_recorder(s, mut v, "shk_stop", 4u8, 0, s.cfg.settings.stop_all_sounds_hotkey)
+                    v.text("shk_l2", "CYCLE MONITOR MIX", sec_st)
+                    draw_hotkey_recorder(s, mut v, "shk_mon", 5u8, 0, s.cfg.settings.toggle_monitor_mix_hotkey)
+                    v.text("shk_sum", "ACTIVE SHORTCUTS", sec_st)
+                    let bnds = giga_model.collect_hotkey_bindings(s.cfg)
+                    if bnds.is_empty() {
+                        v.text("shk_none", "No shortcuts bound yet. Bind per-channel, per-mix, or per-pad hotkeys in their editors.", muted_st)
+                    } else {
+                        for bi in 0u64..bnds.len() {
+                            let failed = s.failed_hotkey_ids.contains(bnds[bi].hotkey_id)
+                            v.row("shk_b_$bi", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                v.text("c", bnds[bi].combo, muted_st)
+                                giga_badge(mut v, "s", if failed { "CONFLICT" } else { "ACTIVE" }, !failed)
+                            }
+                        }
+                    }
+                }
+                giga_card(mut v, "set_vst_card", false) { mut v =>
+                    v.text("svst_t", "VST3 Plugin Search Directories", strong_st)
+                    v.text("svst_h", "Semicolon-separated extra folders in addition to C:\\Program Files\\Common Files\\VST3", muted_st)
+                    v.row("svst_r", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                        ui.kit.field(mut v, "svst_tf", "Extra VST3 directories...", s.tf_vst_dirs, .Dark) { move chg => Msg.EditTextField { field_id: 8u8, change: move chg } }
+                        giga_btn(mut v, "svst_ap", "Save Dirs", .Card, .CommitVstDirs)
+                        giga_btn(mut v, "svst_sc", "Rescan VST3 (${s.scanned_vsts.len()})", .Teal, .ScanVst3)
+                    }
+                }
+            }
+            _ => {
+                // 5. Backup & Info
+                giga_card(mut v, "set_bk_card", false) { mut v =>
+                    v.text("sbk_t", "Profile Backup & Restore", strong_st)
+                    v.row("sbk_r", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                        giga_btn(mut v, "sbk_exp", "Export Profile JSON...", .Teal, .ExportProfile)
+                        giga_btn(mut v, "sbk_imp", "Import Profile JSON...", .Card, .ImportProfile)
+                        giga_btn(mut v, "sbk_dir", "Open Config Folder", .Ghost, .OpenConfigFolder)
+                    }
+                    v.text("cfg_path_lbl", "Active Config: ${s.config_path}", muted_st)
+                    v.text("sbk_st", "Status: ${s.status_note}", muted_st)
+                }
+                giga_card(mut v, "set_about", false) { mut v =>
+                    v.text("sab_t", "Bettter Sound System — GIGA-BLOOD v3.5", strong_st)
+                    v.text("sab_d1", "Engine: Pure Blood v0.0.30 AVX2/FMA Real-Time Mixer + DeepFilterNet 3 + Native VST3 Host", muted_st)
+                    v.text("sab_d2", "UI: Native Direct3D 12 + DirectWrite GPU Interface (Zero-Alloc LiveBox VU Patching)", muted_st)
+                    v.text("sab_d3", "Daemon PID: ${s.stats.pid}  •  Channels: ${s.cfg.channels.len()}  •  Mixes: ${s.cfg.mixes.len()}  •  Pads: ${s.cfg.sound_pads.len()}", muted_st)
+                }
+            }
+        }
+    }
+}

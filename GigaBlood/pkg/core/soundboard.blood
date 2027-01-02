@@ -327,6 +327,42 @@ pub fn soundboard_stop_all(mut sb: SoundboardEngine) {
     }
 }
 
+/// Immediately unloads a pad from memory and safely remaps any remaining active voices.
+pub fn soundboard_unload_pad(mut sb: SoundboardEngine, pad_id: i32) -> bool {
+    let removed = false
+    for vi in 0u64..SB_MAX_VOICES {
+        if sb.voices[vi].active && sb.voices[vi].pad_id == pad_id {
+            let v = sb.voices[vi]
+            v.active = false
+            sb.voices[vi] = v
+        }
+    }
+    let old = std.mem.take(mut sb.pads)
+    let next = Vec.new<SoundPad>()
+    for i in 0u64..old.len() {
+        if old[i].pad_id == pad_id {
+            removed = true
+        } else {
+            next.push(old[i].clone())
+        }
+    }
+    sb.pads = next
+    for vi in 0u64..SB_MAX_VOICES {
+        if !sb.voices[vi].active { continue }
+        let v = sb.voices[vi]
+        let found = for pi in 0u64..sb.pads.len() {
+            if sb.pads[pi].pad_id == v.pad_id {
+                v.pad_idx = pi
+                break true
+            }
+        } else { false }
+        if !found { v.active = false }
+        sb.voices[vi] = v
+    }
+    sb_recount_voices(mut sb)
+    removed
+}
+
 priv fn sb_recount_voices(mut sb: SoundboardEngine) {
     let cnt: u64 = 0
     for vi in 0u64..SB_MAX_VOICES {

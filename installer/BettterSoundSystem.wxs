@@ -17,9 +17,9 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <!-- Product Icon for Add/Remove Programs & Shortcuts -->
-    <Icon Id="BssAppIcon.ico" SourceFile="..\assets\app.ico" />
+    <Icon Id="BssAppIcon.ico" SourceFile="..\GigaBlood\assets\giga.ico" />
     <Property Id="ARPPRODUCTICON" Value="BssAppIcon.ico" />
-    <Property Id="ARPCOMMENTS" Value="Ultra-Low-Latency Native Blood + C++20 AVX2 Audio Mixer with Unlimited Virtual Outputs" />
+    <Property Id="ARPCOMMENTS" Value="Ultra-Low-Latency Native Blood Audio Mixer with DeepFilterNet 3, VST3 Hosting &amp; Unlimited Virtual Outputs" />
 
     <!-- Wizard UI with custom license & Launch-on-Exit checkbox -->
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
@@ -75,8 +75,8 @@
       <Component Id="GigaUiCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A01">
         <File Id="GigaUiExe" Source="stage\GigaUI.exe" KeyPath="yes" />
       </Component>
-      <Component Id="AudioEngineDllCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A02">
-        <File Id="BssAudioEngineDll" Source="stage\BssAudioEngine.dll" KeyPath="yes" />
+      <Component Id="VstHostDllCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A12">
+        <File Id="BssVstHostDll" Source="stage\BssVstHost.dll" KeyPath="yes" />
       </Component>
       <Component Id="DeepFilterDllCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A10">
         <File Id="BssDeepFilterDll" Source="stage\bss_deepfilter.dll" KeyPath="yes" />
@@ -86,7 +86,6 @@
       </Component>
       <Component Id="AppIconFileCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A04">
         <File Id="AppIconFile" Source="stage\giga.ico" KeyPath="yes" />
-        <File Id="LegacyIconFile" Source="stage\app.ico" />
       </Component>
       <!-- App-local VC++ CRT Runtime (zero VCRedist prerequisite on users' PCs) -->
       <Component Id="CrtRuntimeCmp" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A05">
@@ -128,6 +127,8 @@
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="BssAppIcon.ico" />
         <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />
+        <RemoveRegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="BettterSoundSystem" />
+        <RemoveRegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" Name="BettterSoundSystem" />
         <RegistryValue Root="HKCU" Key="Software\BettterSoundSystem" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <Component Id="DesktopShortcutCmp" Directory="DesktopFolder" Guid="A3C1E724-6B19-4F02-9E44-110C4D8B2A09">

@@ -128,3 +128,39 @@ test "legacy GigaDeck Stream Deck IPC frames decode and encode identically" {
     assert std.text.contains(tel_json, "\"Telemetry\"")
     assert std.text.contains(tel_json, "\"xrun_count\"")
 }
+
+test "PreferredMonitorDeviceId roundtrip, corrupt config backup, alloc IDs, and dedup/orphan pruning" {
+    provide { std.sys.MemFs } {
+        let cfg = create_default_config("{xm6-bt}", "{mic-1}")
+        cfg.preferred_monitor_device_id = "{xm6-bt}"
+        save_config_to_path(cfg, "BettterSoundSystem/pref.json")?
+        let raw = std.sys.Fs.read_text("BettterSoundSystem/pref.json")?
+        assert raw.contains("\"PreferredMonitorDeviceId\"")
+        let loaded = load_config_from_path("BettterSoundSystem/pref.json")?
+        assert loaded.preferred_monitor_device_id == "{xm6-bt}"
+
+        // Corrupt JSON triggers .corrupt.<ts> backup and returns .None
+        std.sys.Fs.write("BettterSoundSystem/bad.json", std.bytes.of_str("{not valid json"))?
+        let res = load_config_or_backup_corrupt("BettterSoundSystem/bad.json", 123456u64)
+        assert res is .None
+        assert std.sys.Fs.exists("BettterSoundSystem/bad.json.corrupt.123456")?
+    }
+
+    // Collision-free ID allocation & sanitize keep-last dedup + orphan cell pruning
+    let cfg = create_default_config("{spk}", "{mic}")
+    cfg.next_channel_id = 1
+    assert alloc_channel_id(mut cfg) == 8
+    cfg.next_mix_id = 1
+    assert alloc_mix_id(mut cfg) == 5
+    cfg.next_pad_id = 1
+    assert alloc_pad_id(mut cfg) >= 1
+
+    let dup_ch = cfg.channels[0].clone()
+    dup_ch.name = "System Latest"
+    cfg.channels.push(dup_ch)
+    cfg.cells.push(MatrixCellModel { channel_id: 999, mix_id: 1, volume: 0.5, muted: false, routed: true })
+    sanitize_config(mut cfg)
+    assert cfg.channels.len() == 7
+    assert cfg.channels[cfg.channels.len() - 1].name == "System Latest"
+    assert find_cell(cfg, 999, 1) is .None
+}

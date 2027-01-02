@@ -7,6 +7,7 @@ namespace gigaui
 pub enum WinId {
     Main
     PadPopout
+    MiniMixer
 }
 
 @derive(Copy, Eq)
@@ -18,7 +19,6 @@ pub enum Tab {
     Settings
 }
 
-@derive(Copy, Eq)
 pub enum Msg {
     SelectTab { tab: Tab }
     ToggleSidebar
@@ -27,22 +27,67 @@ pub enum Msg {
     OpenChannelFx { id: i32 }
     ToggleFxDrawer { id: i32 }
     ToggleChannelInspector { id: i32 }
+    OpenMixEditor { id: i32 }
+    ToggleMonitorPicker
+    ToggleMiniMixer
+    CloseMiniMixer
+    ToggleMiniOrientation
     CloseFxDrawer
     CreateChannel
     DeleteChannel { id: i32 }
+    AskDeleteChannel { id: i32 }
     CreateMix
     DeleteMix { id: i32 }
+    AskDeleteMix { id: i32 }
+    CancelDeleteConfirm
     ToggleChannelMute { id: i32 }
     SetChannelVol { id: i32, vol: f32 }
     ToggleMixMute { id: i32 }
     SetMixVol { id: i32, vol: f32 }
     SelectMonitorMix { id: i32 }
+    SelectMonitorDevice { dev_id: str }
+    SetSidetoneMuted { muted: bool }
     ToggleMonitorMute
     SetMonitorVol { vol: f32 }
     ToggleCellRoute { ch_id: i32, mix_id: i32 }
     ToggleCellMute { ch_id: i32, mix_id: i32 }
     SetCellVol { ch_id: i32, mix_id: i32, vol: f32 }
 
+    // Editable Channel & Mix Inspector Messages
+    EditTextField { field_id: u8, change: ui.FieldChange }
+    CommitChannelName { id: i32 }
+    SetChannelSourceType { id: i32, source_type: i32 }
+    SetChannelDevice { id: i32, dev_id: str }
+    SetChannelIcon { id: i32, icon: str }
+    SetChannelAccent { id: i32, hex: str }
+    BrowseChannelImage { id: i32 }
+    ClearChannelImage { id: i32 }
+    ToggleAppPicker
+    AddChannelApp { id: i32, exe: str }
+    AddCustomChannelApp { id: i32 }
+    RemoveChannelApp { id: i32, exe: str }
+    CopyChannelFx { id: i32 }
+    PasteChannelFx { id: i32 }
+
+    CommitMixName { id: i32 }
+    SetMixIcon { id: i32, icon: str }
+    ToggleMixUsbMic { id: i32 }
+    ToggleMixOutputDevice { id: i32, dev_id: str }
+
+    SmartSwitchAdd { dev_id: str }
+    SmartSwitchRemove { idx: u64 }
+    SmartSwitchMove { idx: u64, delta: i32 }
+
+    // Full DSP & Studio Presets
+    ApplyStudioPreset { idx: u64 }
+    ApplyEqPreset { idx: u64 }
+    ApplyCompPreset { idx: u64 }
+    ApplyDeEsserPreset { idx: u64 }
+    SelectEqBand { band: u64 }
+    SetEqBandType { band: u64, ftype: i32 }
+    SetEqBandFreq { band: u64, hz: f32 }
+    SetEqBandQ { band: u64, q: f32 }
+    ResetEqBand { band: u64 }
     ToggleMasterBypass
     ToggleGain
     SetGainDb { v: f32 }
@@ -53,6 +98,9 @@ pub enum Msg {
     SetNoiseStrength { v: f32 }
     ToggleGate
     SetGateThresh { v: f32 }
+    SetGateAttack { v: f32 }
+    SetGateHold { v: f32 }
+    SetGateRelease { v: f32 }
     SetGateRange { v: f32 }
     ToggleEq
     ToggleEqBand { band: u64 }
@@ -60,19 +108,48 @@ pub enum Msg {
     ToggleComp
     SetCompThresh { v: f32 }
     SetCompRatio { v: f32 }
+    SetCompKnee { v: f32 }
+    SetCompAttack { v: f32 }
+    SetCompRelease { v: f32 }
     SetCompMakeup { v: f32 }
+    SetCompScHpf { v: f32 }
+    SetCompLookahead { v: f32 }
+    SetCompMix { v: f32 }
     ToggleCompAutoMakeup
     ToggleDeEsser
+    SetDeEsserFreq { v: f32 }
+    SetDeEsserQ { v: f32 }
     SetDeEsserThresh { v: f32 }
     SetDeEsserRange { v: f32 }
     ToggleDeEsserSplit
+    ToggleDeEsserListen
     ToggleLimiter
     SetLimiterCeiling { v: f32 }
+    SetLimiterRelease { v: f32 }
 
+    // VST3 Plugin Rack
+    ScanVst3
+    ToggleVstPicker
+    AddVstPlugin { ch_id: i32, scanned_idx: u64 }
+    RemoveVstSlot { ch_id: i32, slot_idx: i32 }
+    ToggleVstBypass { ch_id: i32, slot_idx: i32 }
+    OpenVstEditor { ch_id: i32, slot_idx: i32 }
+    SaveVstState { ch_id: i32, slot_idx: i32 }
+    ReorderVst { ch_id: i32, slot_a: i32, slot_b: i32 }
+    CommitVstDirs
+
+    // Free-form Hotkey Recorder
+    StartHotkeyRecord { kind: u8, id: i32 }
+    CancelHotkeyRecord
+    CommitRecordedHotkey { combo: str }
+    ClearHotkeyBinding { kind: u8, id: i32 }
+
+    // Soundboard
     TriggerPad { id: i32 }
     StopPad { id: i32 }
     StopAllSounds
     CreatePad
+    DuplicatePad { id: i32 }
     DeletePad { id: i32 }
     SelectPad { id: i32 }
     TogglePadPopout { id: i32 }
@@ -80,8 +157,15 @@ pub enum Msg {
     ClosePadStudio
     ToggleStudioPopout
     ClosePadEditor
+    CommitPadName { id: i32 }
+    CommitPadEmoji { id: i32 }
+    BrowsePadImage { id: i32 }
+    ClearPadImage { id: i32 }
+    AddSbCategory
+    DeleteSbCategory { name: str }
     SetPadBankFilter { idx: u64 }
     SetPadBank { id: i32, idx: u64 }
+    SetPadBankName { id: i32, bank: str }
     SetPadMode { id: i32, mode: i32 }
     SetPadColor { id: i32, idx: u64 }
     SetPadFadeIn { id: i32, sec: f32 }
@@ -95,14 +179,25 @@ pub enum Msg {
     CyclePadMode { id: i32 }
     SetPadVol { id: i32, vol: f32 }
 
+    // Settings 5-Tab & System Actions
+    SelectSettingsTab { idx: u8 }
     SetSampleRate { sr: i32 }
     SetBufferFrames { bf: i32 }
+    RestartEngine
     ToggleSmartSwitch
     ToggleAllowBoost
     ToggleStartMinimized
+    ToggleMinimizeToTray
     ToggleLaunchStartup
+    ToggleAutoRenameMics
     ToggleAutoSidetone
     ToggleRestoreRoutes
+    InstallUsbDriver
+    RebrandAllUsb
+    RefreshUsbEndpoints
+    ExportProfile
+    ImportProfile
+    OpenConfigFolder
 
     SaveAndReload
     RefreshLive
@@ -121,7 +216,38 @@ pub struct AppState {
     pub shrink_mixes: bool = false
     pub fx_drawer_open: bool = false
     pub inspector_open: bool = false
+    pub mix_editor_open: bool = false
+    pub mix_editor_id: i32 = 1
+    pub monitor_picker_open: bool = false
+    pub mini_mixer_open: bool = false
+    pub settings_subtab: u8 = 0u8
     pub selected_channel_id: i32 = 1
+    pub selected_eq_band: u64 = 2u64
+    pub rta_bins: Vec<f32> = []
+    pub copied_dsp: Option<giga_model.DspConfigModel> = .None
+    pub confirm_delete_ch_id: i32 = -1
+    pub confirm_delete_mix_id: i32 = -1
+    pub sidetone_state: i32 = -1
+    pub monitor_ok: bool = true
+    pub policy_ok: bool = true
+    pub app_picker_open: bool = false
+    pub installed_apps: Vec<giga_model.InstalledAppInfo> = []
+    pub vst_picker_open: bool = false
+    pub scanned_vsts: Vec<giga_model.ScannedVstInfo> = []
+    pub usb_endpoints: Vec<giga_model.UsbEndpointInfo> = []
+    pub failed_hotkey_ids: Vec<i32> = []
+    pub hk_rec_target: u8 = 0u8
+    pub hk_rec_id: i32 = 0
+    pub pad_waveform: Option<giga_model.PadWaveformInfo> = .None
+    pub tf_ch_name: ui.TextField = ui.TextField {}
+    pub tf_ch_app: ui.TextField = ui.TextField {}
+    pub tf_mix_name: ui.TextField = ui.TextField {}
+    pub tf_pad_name: ui.TextField = ui.TextField {}
+    pub tf_pad_emoji: ui.TextField = ui.TextField {}
+    pub tf_sb_search: ui.TextField = ui.TextField {}
+    pub tf_sb_new_cat: ui.TextField = ui.TextField {}
+    pub tf_vst_search: ui.TextField = ui.TextField {}
+    pub tf_vst_dirs: ui.TextField = ui.TextField {}
     pub flow_sel_kind: u8 = 0u8
     pub flow_sel_id: i32 = 0
     pub flow_sel_out_idx: u64 = 0u64
@@ -192,28 +318,28 @@ priv fn quant_peak(lv: f32) -> u64 {
 // + Single Crimson Window Edge Border (#DC2626)
 // =========================================================================
 
-@inline(always) priv fn col_window_crimson() -> ui.Color { ui.Color.from_rgb(0xDC2626u32, 1.0) }
-@inline(always) priv fn col_sidebar() -> ui.Color        { ui.Color.from_rgb(0x141414u32, 1.0) }
-@inline(always) priv fn col_canvas() -> ui.Color         { ui.Color.from_rgb(0x181818u32, 1.0) }
-@inline(always) priv fn col_card() -> ui.Color           { ui.Color.from_rgb(0x212121u32, 1.0) }
-@inline(always) priv fn col_card_hover() -> ui.Color     { ui.Color.from_rgb(0x282828u32, 1.0) }
-@inline(always) priv fn col_elevated() -> ui.Color       { ui.Color.from_rgb(0x2B2B2Bu32, 1.0) }
-@inline(always) priv fn col_muted_card() -> ui.Color     { ui.Color.from_rgb(0x2E191Bu32, 1.0) }
-@inline(always) priv fn col_border_subtle() -> ui.Color  { ui.Color.from_rgb(0x2F2F2Fu32, 1.0) }
-@inline(always) priv fn col_border_muted() -> ui.Color   { ui.Color.from_rgb(0x52282Bu32, 1.0) }
-@inline(always) priv fn col_empty_bg() -> ui.Color       { ui.Color.from_rgb(0x1B1B1Cu32, 1.0) }
-@inline(always) priv fn col_empty_border() -> ui.Color   { ui.Color.from_rgb(0x262628u32, 1.0) }
+@inline(always) pub fn col_window_crimson() -> ui.Color { ui.Color.from_rgb(0xDC2626u32, 1.0) }
+@inline(always) pub fn col_sidebar() -> ui.Color        { ui.Color.from_rgb(0x141414u32, 1.0) }
+@inline(always) pub fn col_canvas() -> ui.Color         { ui.Color.from_rgb(0x181818u32, 1.0) }
+@inline(always) pub fn col_card() -> ui.Color           { ui.Color.from_rgb(0x212121u32, 1.0) }
+@inline(always) pub fn col_card_hover() -> ui.Color     { ui.Color.from_rgb(0x282828u32, 1.0) }
+@inline(always) pub fn col_elevated() -> ui.Color       { ui.Color.from_rgb(0x2B2B2Bu32, 1.0) }
+@inline(always) pub fn col_muted_card() -> ui.Color     { ui.Color.from_rgb(0x2E191Bu32, 1.0) }
+@inline(always) pub fn col_border_subtle() -> ui.Color  { ui.Color.from_rgb(0x2F2F2Fu32, 1.0) }
+@inline(always) pub fn col_border_muted() -> ui.Color   { ui.Color.from_rgb(0x52282Bu32, 1.0) }
+@inline(always) pub fn col_empty_bg() -> ui.Color       { ui.Color.from_rgb(0x1B1B1Cu32, 1.0) }
+@inline(always) pub fn col_empty_border() -> ui.Color   { ui.Color.from_rgb(0x262628u32, 1.0) }
 
-@inline(always) priv fn col_text_primary() -> ui.Color   { ui.Color.from_rgb(0xF3F4F6u32, 1.0) }
-@inline(always) priv fn col_text_secondary() -> ui.Color { ui.Color.from_rgb(0xA1A1AAu32, 1.0) }
-@inline(always) priv fn col_text_muted() -> ui.Color     { ui.Color.from_rgb(0x71717Au32, 1.0) }
+@inline(always) pub fn col_text_primary() -> ui.Color   { ui.Color.from_rgb(0xF3F4F6u32, 1.0) }
+@inline(always) pub fn col_text_secondary() -> ui.Color { ui.Color.from_rgb(0xA1A1AAu32, 1.0) }
+@inline(always) pub fn col_text_muted() -> ui.Color     { ui.Color.from_rgb(0x71717Au32, 1.0) }
 
-@inline(always) priv fn col_teal() -> ui.Color           { ui.Color.from_rgb(0x1AD1A5u32, 1.0) }
-@inline(always) priv fn col_teal_dim() -> ui.Color       { ui.Color.from_rgb(0x153D34u32, 1.0) }
-@inline(always) priv fn col_green_fx() -> ui.Color       { ui.Color.from_rgb(0x22C55Eu32, 1.0) }
-@inline(always) priv fn col_red() -> ui.Color            { ui.Color.from_rgb(0xE55353u32, 1.0) }
-@inline(always) priv fn col_amber() -> ui.Color          { ui.Color.from_rgb(0xF59E0Bu32, 1.0) }
-@inline(always) priv fn col_usb_blue() -> ui.Color       { ui.Color.from_rgb(0x3B82F6u32, 1.0) }
+@inline(always) pub fn col_teal() -> ui.Color           { ui.Color.from_rgb(0x1AD1A5u32, 1.0) }
+@inline(always) pub fn col_teal_dim() -> ui.Color       { ui.Color.from_rgb(0x153D34u32, 1.0) }
+@inline(always) pub fn col_green_fx() -> ui.Color       { ui.Color.from_rgb(0x22C55Eu32, 1.0) }
+@inline(always) pub fn col_red() -> ui.Color            { ui.Color.from_rgb(0xE55353u32, 1.0) }
+@inline(always) pub fn col_amber() -> ui.Color          { ui.Color.from_rgb(0xF59E0Bu32, 1.0) }
+@inline(always) pub fn col_usb_blue() -> ui.Color       { ui.Color.from_rgb(0x3B82F6u32, 1.0) }
 
 priv fn eq_band_color(bi: u64) -> ui.Color {
     match bi {
@@ -235,7 +361,7 @@ priv fn hex_nibble(b: u8) -> u32 {
     else { 0u32 }
 }
 
-priv fn parse_hex_color(hex: str, fallback: ui.Color) -> ui.Color {
+pub fn parse_hex_color(hex: str, fallback: ui.Color) -> ui.Color {
     let start: u64 = if hex.starts_with("#") { 1u64 } else { 0u64 }
     if hex.len() < start + 6u64 {
         return fallback
@@ -247,7 +373,7 @@ priv fn parse_hex_color(hex: str, fallback: ui.Color) -> ui.Color {
     ui.Color.from_rgb(rgb, 1.0)
 }
 
-priv fn pct_int(v: f32) -> i64 {
+pub fn pct_int(v: f32) -> i64 {
     (v * 100.0 + 0.5).to_i64()
 }
 
@@ -280,7 +406,7 @@ priv fn freq_short(hz: f32) -> str {
     }
 }
 
-priv fn mix_name_by_id(cfg: giga_model.MixerConfig, id: i32) -> str {
+pub fn mix_name_by_id(cfg: giga_model.MixerConfig, id: i32) -> str {
     for i in 0u64..cfg.mixes.len() {
         if cfg.mixes[i].id == id {
             return cfg.mixes[i].name.clone()
@@ -289,7 +415,7 @@ priv fn mix_name_by_id(cfg: giga_model.MixerConfig, id: i32) -> str {
     "Personal Mix"
 }
 
-priv fn next_monitor_mix_id(cfg: giga_model.MixerConfig, cur_id: i32) -> i32 {
+pub fn next_monitor_mix_id(cfg: giga_model.MixerConfig, cur_id: i32) -> i32 {
     if cfg.mixes.is_empty() { return cur_id }
     for i in 0u64..cfg.mixes.len() {
         if cfg.mixes[i].id == cur_id {
@@ -300,7 +426,7 @@ priv fn next_monitor_mix_id(cfg: giga_model.MixerConfig, cur_id: i32) -> i32 {
     cfg.mixes[0].id
 }
 
-priv fn resolve_device_label(devices: Vec<giga_model.AudioDeviceInfo>, dev_id: str) -> str {
+pub fn resolve_device_label(devices: Vec<giga_model.AudioDeviceInfo>, dev_id: str) -> str {
     if !dev_id.is_empty() {
         for i in 0u64..devices.len() {
             if devices[i].id == dev_id {
@@ -316,7 +442,7 @@ priv fn resolve_device_label(devices: Vec<giga_model.AudioDeviceInfo>, dev_id: s
     "Default Output"
 }
 
-priv fn find_ch_meter(meters: Vec<giga_model.ChannelMeterInfo>, id: i32) -> giga_model.ChannelMeterInfo {
+pub fn find_ch_meter(meters: Vec<giga_model.ChannelMeterInfo>, id: i32) -> giga_model.ChannelMeterInfo {
     for i in 0u64..meters.len() {
         if meters[i].channel_id == id {
             return meters[i]
@@ -325,7 +451,7 @@ priv fn find_ch_meter(meters: Vec<giga_model.ChannelMeterInfo>, id: i32) -> giga
     giga_model.ChannelMeterInfo { channel_id: id }
 }
 
-priv fn find_mix_meter(meters: Vec<giga_model.MixMeterInfo>, id: i32) -> giga_model.MixMeterInfo {
+pub fn find_mix_meter(meters: Vec<giga_model.MixMeterInfo>, id: i32) -> giga_model.MixMeterInfo {
     for i in 0u64..meters.len() {
         if meters[i].mix_id == id {
             return meters[i]
@@ -334,7 +460,7 @@ priv fn find_mix_meter(meters: Vec<giga_model.MixMeterInfo>, id: i32) -> giga_mo
     giga_model.MixMeterInfo { mix_id: id }
 }
 
-priv fn find_pad_state(states: Vec<giga_model.PadStateInfo>, id: i32) -> giga_model.PadStateInfo {
+pub fn find_pad_state(states: Vec<giga_model.PadStateInfo>, id: i32) -> giga_model.PadStateInfo {
     for i in 0u64..states.len() {
         if states[i].pad_id == id {
             return states[i]
@@ -343,7 +469,7 @@ priv fn find_pad_state(states: Vec<giga_model.PadStateInfo>, id: i32) -> giga_mo
     giga_model.PadStateInfo { pad_id: id }
 }
 
-priv fn find_channel_by_id(cfg: giga_model.MixerConfig, id: i32) -> Option<u64> {
+pub fn find_channel_by_id(cfg: giga_model.MixerConfig, id: i32) -> Option<u64> {
     for i in 0u64..cfg.channels.len() {
         if cfg.channels[i].id == id {
             return .Some(i)
@@ -369,32 +495,91 @@ priv fn eq_type_label(t: i32) -> str {
 // Pure State Reducer (100% headlessly testable!)
 // =========================================================================
 
+priv fn clear_all_deesser_listen(mut s: AppState) {
+    for i in 0u64..s.cfg.channels.len() {
+        if s.cfg.channels[i].dsp.de_esser_listen {
+            let ch = s.cfg.channels[i].clone()
+            ch.dsp.de_esser_listen = false
+            s.cfg.channels[i] = ch
+        }
+    }
+}
+
+priv fn sync_ch_textfields(mut s: AppState, ch_id: i32) {
+    if find_channel_by_id(s.cfg, ch_id) is .Some(idx) {
+        s.tf_ch_name.set(s.cfg.channels[idx].name)
+        s.tf_ch_app.set("")
+    }
+}
+
+priv fn sync_mix_textfields(mut s: AppState, mix_id: i32) {
+    for i in 0u64..s.cfg.mixes.len() {
+        if s.cfg.mixes[i].id == mix_id {
+            s.tf_mix_name.set(s.cfg.mixes[i].name)
+            return
+        }
+    }
+}
+
+priv fn sync_pad_textfields(mut s: AppState, pad_id: i32) {
+    for i in 0u64..s.cfg.sound_pads.len() {
+        if s.cfg.sound_pads[i].id == pad_id {
+            s.tf_pad_name.set(s.cfg.sound_pads[i].name)
+            s.tf_pad_emoji.set(s.cfg.sound_pads[i].emoji)
+            return
+        }
+    }
+}
+
 pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
     s.ui_rev = s.ui_rev.wrapping_add(1u64)
     s.idle_ticks = 0u64
     match msg {
         Msg.SelectTab { tab } => {
+            if s.tab == Tab.FxRack && tab != Tab.FxRack {
+                clear_all_deesser_listen(mut s)
+            }
             s.tab = tab
             if tab != Tab.Soundboard {
                 s.sb_studio_open = false
             }
+            if tab == Tab.Settings {
+                s.tf_vst_dirs.set(s.cfg.settings.extra_vst3_dirs)
+            }
         }
-        Msg.ToggleSidebar => { s.sidebar_collapsed = !s.sidebar_collapsed }
-        Msg.ToggleShrinkMixes => { s.shrink_mixes = !s.shrink_mixes }
-        Msg.SelectChannel { id } => { s.selected_channel_id = id }
+        Msg.ToggleSidebar => {
+            s.sidebar_collapsed = !s.sidebar_collapsed
+            s.cfg.settings.sidebar_collapsed = s.sidebar_collapsed
+            s.dirty = true
+        }
+        Msg.ToggleShrinkMixes => {
+            s.shrink_mixes = !s.shrink_mixes
+            s.cfg.settings.shrink_mixes_view = s.shrink_mixes
+            s.dirty = true
+        }
+        Msg.SelectChannel { id } => {
+            s.selected_channel_id = id
+            s.confirm_delete_ch_id = -1
+            sync_ch_textfields(mut s, id)
+        }
         Msg.OpenChannelFx { id } => {
             s.selected_channel_id = id
             s.fx_drawer_open = false
             s.inspector_open = false
+            s.mix_editor_open = false
+            s.monitor_picker_open = false
             s.tab = Tab.FxRack
         }
         Msg.ToggleFxDrawer { id } => {
             if s.fx_drawer_open && s.selected_channel_id == id {
                 s.fx_drawer_open = false
+                clear_all_deesser_listen(mut s)
             } else {
                 s.selected_channel_id = id
                 s.fx_drawer_open = true
                 s.inspector_open = false
+                s.mix_editor_open = false
+                s.monitor_picker_open = false
             }
         }
         Msg.ToggleChannelInspector { id } => {
@@ -404,30 +589,81 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
                 s.selected_channel_id = id
                 s.inspector_open = true
                 s.fx_drawer_open = false
+                s.mix_editor_open = false
+                s.monitor_picker_open = false
+                s.confirm_delete_ch_id = -1
+                s.app_picker_open = false
+                sync_ch_textfields(mut s, id)
             }
+        }
+        Msg.OpenMixEditor { id } => {
+            if s.mix_editor_open && s.mix_editor_id == id {
+                s.mix_editor_open = false
+            } else {
+                s.mix_editor_id = id
+                s.mix_editor_open = true
+                s.fx_drawer_open = false
+                s.inspector_open = false
+                s.monitor_picker_open = false
+                s.confirm_delete_mix_id = -1
+                sync_mix_textfields(mut s, id)
+            }
+        }
+        Msg.ToggleMonitorPicker => {
+            let next = !s.monitor_picker_open
+            s.monitor_picker_open = next
+            if next {
+                s.fx_drawer_open = false
+                s.inspector_open = false
+                s.mix_editor_open = false
+            }
+        }
+        Msg.ToggleMiniMixer => { s.mini_mixer_open = !s.mini_mixer_open }
+        Msg.CloseMiniMixer => { s.mini_mixer_open = false }
+        Msg.ToggleMiniOrientation => {
+            s.cfg.settings.compact_window_horizontal = !s.cfg.settings.compact_window_horizontal
+            s.dirty = true
         }
         Msg.CloseFxDrawer => {
+            if s.fx_drawer_open { clear_all_deesser_listen(mut s) }
             s.fx_drawer_open = false
             s.inspector_open = false
+            s.mix_editor_open = false
+            s.monitor_picker_open = false
+            s.confirm_delete_ch_id = -1
+            s.confirm_delete_mix_id = -1
         }
         Msg.CreateChannel => {
-            let max_id: i32 = 0
-            for i in 0u64..s.cfg.channels.len() {
-                if s.cfg.channels[i].id > max_id {
-                    max_id = s.cfg.channels[i].id
-                }
-            }
-            let nid = max_id + 1
+            let nid = giga_model.alloc_channel_id(mut s.cfg)
             s.cfg.channels.push(giga_model.ChannelModel {
                 id: nid,
                 name: "Channel $nid",
                 icon_kind: "Game",
                 accent_hex: "#1A7A68",
                 master_volume: 0.85,
+                dsp: giga_model.default_dsp(),
             })
+            for mi in 0u64..s.cfg.mixes.len() {
+                let mid = s.cfg.mixes[mi].id
+                giga_model.upsert_cell(mut s.cfg, giga_model.MatrixCellModel {
+                    channel_id: nid,
+                    mix_id: mid,
+                    routed: mid == s.cfg.monitor_mix_id,
+                    volume: 0.80,
+                    muted: false,
+                })
+            }
+            s.selected_channel_id = nid
             s.dirty = true
         }
+        Msg.AskDeleteChannel { id } => { s.confirm_delete_ch_id = id }
+        Msg.AskDeleteMix { id } => { s.confirm_delete_mix_id = id }
+        Msg.CancelDeleteConfirm => {
+            s.confirm_delete_ch_id = -1
+            s.confirm_delete_mix_id = -1
+        }
         Msg.DeleteChannel { id } => {
+            s.confirm_delete_ch_id = -1
             if s.cfg.channels.len() > 1 {
                 let kept_ch: Vec<giga_model.ChannelModel> = []
                 for i in 0u64..s.cfg.channels.len() {
@@ -454,13 +690,7 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
             }
         }
         Msg.CreateMix => {
-            let max_id: i32 = 0
-            for i in 0u64..s.cfg.mixes.len() {
-                if s.cfg.mixes[i].id > max_id {
-                    max_id = s.cfg.mixes[i].id
-                }
-            }
-            let nid = max_id + 1
+            let nid = giga_model.alloc_mix_id(mut s.cfg)
             s.cfg.mixes.push(giga_model.MixModel {
                 id: nid,
                 name: "Custom Mix $nid",
@@ -468,9 +698,19 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
                 use_usb_virtual_mic: true,
                 master_volume: 1.0,
             })
+            for ci in 0u64..s.cfg.channels.len() {
+                giga_model.upsert_cell(mut s.cfg, giga_model.MatrixCellModel {
+                    channel_id: s.cfg.channels[ci].id,
+                    mix_id: nid,
+                    routed: false,
+                    volume: 0.80,
+                    muted: false,
+                })
+            }
             s.dirty = true
         }
         Msg.DeleteMix { id } => {
+            s.confirm_delete_mix_id = -1
             if s.cfg.mixes.len() > 1 {
                 let kept_mx: Vec<giga_model.MixModel> = []
                 for i in 0u64..s.cfg.mixes.len() {
@@ -488,6 +728,9 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
                 s.cfg.cells = kept_cells
                 if s.cfg.monitor_mix_id == id && !s.cfg.mixes.is_empty() {
                     s.cfg.monitor_mix_id = s.cfg.mixes[0].id
+                }
+                if s.mix_editor_id == id {
+                    s.mix_editor_open = false
                 }
                 s.dirty = true
             }
@@ -525,7 +768,8 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
             }
         }
         Msg.SetMixVol { id, vol } => {
-            let clamped = giga_core.clamp_f32(vol, 0.0, 1.5)
+            let hi: f32 = if s.cfg.settings.allow_volume_boost { 1.5 } else { 1.0 }
+            let clamped = giga_core.clamp_f32(vol, 0.0, hi)
             for i in 0u64..s.cfg.mixes.len() {
                 if s.cfg.mixes[i].id == id {
                     let m = s.cfg.mixes[i].clone()
@@ -539,12 +783,36 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
             s.cfg.monitor_mix_id = id
             s.dirty = true
         }
+        Msg.SelectMonitorDevice { dev_id } => {
+            let old = s.cfg.monitor_device_id.clone()
+            s.cfg.monitor_device_id = dev_id.clone()
+            s.cfg.preferred_monitor_device_id = dev_id.clone()
+            for mi in 0u64..s.cfg.mixes.len() {
+                if s.cfg.mixes[mi].id == s.cfg.monitor_mix_id {
+                    let m = s.cfg.mixes[mi].clone()
+                    let replaced = false
+                    for oi in 0u64..m.output_device_ids.len() {
+                        if !old.is_empty() && std.text.eq_ignore_ascii_case(m.output_device_ids[oi], old) {
+                            m.output_device_ids[oi] = dev_id.clone()
+                            replaced = true
+                        }
+                    }
+                    if !replaced && m.output_device_ids.is_empty() {
+                        m.output_device_ids = [dev_id.clone()]
+                    }
+                    s.cfg.mixes[mi] = m
+                    break
+                }
+            }
+            s.dirty = true
+        }
         Msg.ToggleMonitorMute => {
             s.cfg.monitor_muted = !s.cfg.monitor_muted
             s.dirty = true
         }
         Msg.SetMonitorVol { vol } => {
-            s.cfg.monitor_volume = giga_core.clamp_f32(vol, 0.0, 1.5)
+            let hi: f32 = if s.cfg.settings.allow_volume_boost { 1.5 } else { 1.0 }
+            s.cfg.monitor_volume = giga_core.clamp_f32(vol, 0.0, hi)
             s.dirty = true
         }
         Msg.ToggleCellRoute { ch_id, mix_id } => {
@@ -561,11 +829,302 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
         }
         Msg.SetCellVol { ch_id, mix_id, vol } => {
             let cur = giga_model.find_cell(s.cfg, ch_id, mix_id) ?? giga_model.MatrixCellModel { channel_id: ch_id, mix_id }
-            let clamped = giga_core.clamp_f32(vol, 0.0, 1.5)
+            let hi: f32 = if s.cfg.settings.allow_volume_boost { 1.5 } else { 1.0 }
+            let clamped = giga_core.clamp_f32(vol, 0.0, hi)
             let auto_route = cur.routed || clamped > 0.01
             let next = giga_model.MatrixCellModel { volume: clamped, routed: auto_route, ..cur }
             giga_model.upsert_cell(mut s.cfg, next)
             s.dirty = true
+        }
+        Msg.EditTextField { field_id, change } => {
+            match field_id {
+                0u8 => { let _ = s.tf_ch_name.apply_change(change) }
+                1u8 => { let _ = s.tf_ch_app.apply_change(change) }
+                2u8 => { let _ = s.tf_mix_name.apply_change(change) }
+                3u8 => { let _ = s.tf_pad_name.apply_change(change); s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64) }
+                4u8 => { let _ = s.tf_pad_emoji.apply_change(change); s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64) }
+                5u8 => { let _ = s.tf_sb_search.apply_change(change) }
+                6u8 => { let _ = s.tf_sb_new_cat.apply_change(change) }
+                7u8 => { let _ = s.tf_vst_search.apply_change(change) }
+                _ => { let _ = s.tf_vst_dirs.apply_change(change) }
+            }
+        }
+        Msg.CommitChannelName { id } => {
+            let nm = s.tf_ch_name.value.trim()
+            if !nm.is_empty() && find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.name = nm
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetChannelSourceType { id, source_type } => {
+            if find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.source_type = source_type
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetChannelDevice { id, dev_id } => {
+            if find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.device_id = dev_id.clone()
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetChannelIcon { id, icon } => {
+            if find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.icon_kind = icon.clone()
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetChannelAccent { id, hex } => {
+            if find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.accent_hex = hex.clone()
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.ClearChannelImage { id } => {
+            if find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.custom_image_path = ""
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.ToggleAppPicker => { s.app_picker_open = !s.app_picker_open }
+        Msg.AddChannelApp { id, exe } => {
+            let clean = exe.trim()
+            if !clean.is_empty() && find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                let dup = for pi in 0u64..ch.process_names.len() {
+                    if std.text.eq_ignore_ascii_case(ch.process_names[pi], clean) { break true }
+                } else { false }
+                if !dup {
+                    ch.process_names.push(clean)
+                    s.cfg.channels[idx] = ch
+                    s.dirty = true
+                }
+            }
+        }
+        Msg.AddCustomChannelApp { id } => {
+            let raw = s.tf_ch_app.value.trim()
+            if !raw.is_empty() && find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let exe = if std.text.ascii_lower_str(raw).ends_with(".exe") { raw } else { "${raw}.exe" }
+                let ch = s.cfg.channels[idx].clone()
+                let dup = for pi in 0u64..ch.process_names.len() {
+                    if std.text.eq_ignore_ascii_case(ch.process_names[pi], exe) { break true }
+                } else { false }
+                if !dup {
+                    ch.process_names.push(exe)
+                    s.cfg.channels[idx] = ch
+                    s.dirty = true
+                }
+                s.tf_ch_app.set("")
+            }
+        }
+        Msg.RemoveChannelApp { id, exe } => {
+            if find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                let kept = Vec.new<str>()
+                for pi in 0u64..ch.process_names.len() {
+                    if !std.text.eq_ignore_ascii_case(ch.process_names[pi], exe) {
+                        kept.push(ch.process_names[pi].clone())
+                    }
+                }
+                ch.process_names = kept
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.CopyChannelFx { id } => {
+            if find_channel_by_id(s.cfg, id) is .Some(idx) {
+                s.copied_dsp = .Some(s.cfg.channels[idx].dsp.clone())
+                s.status_note = "Copied FX from ${s.cfg.channels[idx].name}"
+            }
+        }
+        Msg.PasteChannelFx { id } => {
+            if s.copied_dsp is .Some(src_dsp) && find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp = src_dsp.clone()
+                ch.dsp.de_esser_listen = false
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+                s.status_note = "Pasted FX onto ${s.cfg.channels[idx].name}"
+            }
+        }
+        Msg.CommitMixName { id } => {
+            let nm = s.tf_mix_name.value.trim()
+            if !nm.is_empty() {
+                for i in 0u64..s.cfg.mixes.len() {
+                    if s.cfg.mixes[i].id == id {
+                        let m = s.cfg.mixes[i].clone()
+                        m.name = nm
+                        s.cfg.mixes[i] = m
+                        s.dirty = true
+                        break
+                    }
+                }
+            }
+        }
+        Msg.SetMixIcon { id, icon } => {
+            for i in 0u64..s.cfg.mixes.len() {
+                if s.cfg.mixes[i].id == id {
+                    let m = s.cfg.mixes[i].clone()
+                    m.icon_kind = icon.clone()
+                    s.cfg.mixes[i] = m
+                    s.dirty = true
+                    break
+                }
+            }
+        }
+        Msg.ToggleMixUsbMic { id } => {
+            for i in 0u64..s.cfg.mixes.len() {
+                if s.cfg.mixes[i].id == id {
+                    let m = s.cfg.mixes[i].clone()
+                    m.use_usb_virtual_mic = !m.use_usb_virtual_mic
+                    s.cfg.mixes[i] = m
+                    s.dirty = true
+                    break
+                }
+            }
+        }
+        Msg.ToggleMixOutputDevice { id, dev_id } => {
+            for i in 0u64..s.cfg.mixes.len() {
+                if s.cfg.mixes[i].id == id {
+                    let m = s.cfg.mixes[i].clone()
+                    let kept = Vec.new<str>()
+                    let existed = false
+                    for oi in 0u64..m.output_device_ids.len() {
+                        if std.text.eq_ignore_ascii_case(m.output_device_ids[oi], dev_id) {
+                            existed = true
+                        } else {
+                            kept.push(m.output_device_ids[oi].clone())
+                        }
+                    }
+                    if !existed { kept.push(dev_id.clone()) }
+                    m.output_device_ids = kept
+                    s.cfg.mixes[i] = m
+                    s.dirty = true
+                    break
+                }
+            }
+        }
+        Msg.SmartSwitchAdd { dev_id } => {
+            let dup = for i in 0u64..s.cfg.settings.smart_switch_priority_ids.len() {
+                if std.text.eq_ignore_ascii_case(s.cfg.settings.smart_switch_priority_ids[i], dev_id) { break true }
+            } else { false }
+            if !dup {
+                s.cfg.settings.smart_switch_priority_ids.push(dev_id.clone())
+                s.dirty = true
+            }
+        }
+        Msg.SmartSwitchRemove { idx } => {
+            if idx < s.cfg.settings.smart_switch_priority_ids.len() {
+                let kept = Vec.new<str>()
+                for i in 0u64..s.cfg.settings.smart_switch_priority_ids.len() {
+                    if i != idx { kept.push(s.cfg.settings.smart_switch_priority_ids[i].clone()) }
+                }
+                s.cfg.settings.smart_switch_priority_ids = kept
+                s.dirty = true
+            }
+        }
+        Msg.SmartSwitchMove { idx, delta } => {
+            let n = s.cfg.settings.smart_switch_priority_ids.len()
+            let tgt_i = idx.to_i64() + delta.to_i64()
+            if idx < n && tgt_i >= 0 && tgt_i.to_u64() < n {
+                let t = tgt_i.to_u64()
+                let a = s.cfg.settings.smart_switch_priority_ids[idx].clone()
+                let b = s.cfg.settings.smart_switch_priority_ids[t].clone()
+                s.cfg.settings.smart_switch_priority_ids[idx] = b
+                s.cfg.settings.smart_switch_priority_ids[t] = a
+                s.dirty = true
+            }
+        }
+        Msg.ApplyStudioPreset { idx } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(ci) {
+                let ch = s.cfg.channels[ci].clone()
+                apply_studio_chain_preset(mut ch.dsp, idx)
+                s.cfg.channels[ci] = ch
+                s.dirty = true
+            }
+        }
+        Msg.ApplyEqPreset { idx } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(ci) {
+                let ch = s.cfg.channels[ci].clone()
+                apply_eq_preset(mut ch.dsp, idx)
+                s.cfg.channels[ci] = ch
+                s.dirty = true
+            }
+        }
+        Msg.ApplyCompPreset { idx } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(ci) {
+                let ch = s.cfg.channels[ci].clone()
+                apply_comp_preset(mut ch.dsp, idx)
+                s.cfg.channels[ci] = ch
+                s.dirty = true
+            }
+        }
+        Msg.ApplyDeEsserPreset { idx } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(ci) {
+                let ch = s.cfg.channels[ci].clone()
+                apply_deesser_preset(mut ch.dsp, idx)
+                s.cfg.channels[ci] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SelectEqBand { band } => {
+            if band < 8u64 { s.selected_eq_band = band }
+        }
+        Msg.SetEqBandType { band, ftype } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                if band < ch.dsp.eq_bands.len() {
+                    let b = ch.dsp.eq_bands[band]
+                    ch.dsp.eq_bands[band] = giga_model.EqBandModel { filter_type: ftype, ..b }
+                    s.cfg.channels[idx] = ch
+                    s.dirty = true
+                }
+            }
+        }
+        Msg.SetEqBandFreq { band, hz } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                if band < ch.dsp.eq_bands.len() {
+                    let b = ch.dsp.eq_bands[band]
+                    ch.dsp.eq_bands[band] = giga_model.EqBandModel { frequency_hz: giga_core.clamp_f32(hz, 20.0, 20000.0), ..b }
+                    s.cfg.channels[idx] = ch
+                    s.dirty = true
+                }
+            }
+        }
+        Msg.SetEqBandQ { band, q } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                if band < ch.dsp.eq_bands.len() {
+                    let b = ch.dsp.eq_bands[band]
+                    ch.dsp.eq_bands[band] = giga_model.EqBandModel { q: giga_core.clamp_f32(q, 0.2, 16.0), ..b }
+                    s.cfg.channels[idx] = ch
+                    s.dirty = true
+                }
+            }
+        }
+        Msg.ResetEqBand { band } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let defs = giga_model.default_eq_bands()
+                let ch = s.cfg.channels[idx].clone()
+                if band < ch.dsp.eq_bands.len() && band < defs.len() {
+                    ch.dsp.eq_bands[band] = defs[band]
+                    s.cfg.channels[idx] = ch
+                    s.dirty = true
+                }
+            }
         }
         Msg.ToggleMasterBypass => {
             if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
@@ -647,6 +1206,30 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
                 s.dirty = true
             }
         }
+        Msg.SetGateAttack { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.gate_attack_ms = giga_core.clamp_f32(v, 0.5, 50.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetGateHold { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.gate_hold_ms = giga_core.clamp_f32(v, 0.0, 500.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetGateRelease { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.gate_release_ms = giga_core.clamp_f32(v, 10.0, 800.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
         Msg.SetGateRange { v } => {
             if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
                 let ch = s.cfg.channels[idx].clone()
@@ -709,10 +1292,58 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
                 s.dirty = true
             }
         }
+        Msg.SetCompKnee { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.comp_knee_db = giga_core.clamp_f32(v, 0.0, 12.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetCompAttack { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.comp_attack_ms = giga_core.clamp_f32(v, 0.5, 100.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetCompRelease { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.comp_release_ms = giga_core.clamp_f32(v, 10.0, 1000.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
         Msg.SetCompMakeup { v } => {
             if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
                 let ch = s.cfg.channels[idx].clone()
                 ch.dsp.comp_makeup_db = giga_core.clamp_f32(v, -6.0, 24.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetCompScHpf { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.comp_sc_hpf_hz = giga_core.clamp_f32(v, 0.0, 300.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetCompLookahead { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.comp_lookahead_ms = giga_core.clamp_f32(v, 0.0, 5.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetCompMix { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.comp_mix = giga_core.clamp_f32(v, 0.0, 1.0)
                 s.cfg.channels[idx] = ch
                 s.dirty = true
             }
@@ -729,6 +1360,23 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
             if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
                 let ch = s.cfg.channels[idx].clone()
                 ch.dsp.de_esser_enabled = !ch.dsp.de_esser_enabled
+                if !ch.dsp.de_esser_enabled { ch.dsp.de_esser_listen = false }
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetDeEsserFreq { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.de_esser_freq_hz = giga_core.clamp_f32(v, 3200.0, 11500.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
+        Msg.SetDeEsserQ { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.de_esser_bandwidth_q = giga_core.clamp_f32(v, 0.5, 6.0)
                 s.cfg.channels[idx] = ch
                 s.dirty = true
             }
@@ -757,6 +1405,14 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
                 s.dirty = true
             }
         }
+        Msg.ToggleDeEsserListen => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.de_esser_listen = !ch.dsp.de_esser_listen
+                s.cfg.channels[idx] = ch
+                s.dirty = true
+            }
+        }
         Msg.ToggleLimiter => {
             if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
                 let ch = s.cfg.channels[idx].clone()
@@ -773,15 +1429,49 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
                 s.dirty = true
             }
         }
-        Msg.CreatePad => {
-            let max_id: i32 = 0
-            for i in 0u64..s.cfg.sound_pads.len() {
-                if s.cfg.sound_pads[i].id > max_id {
-                    max_id = s.cfg.sound_pads[i].id
-                }
+        Msg.SetLimiterRelease { v } => {
+            if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.dsp.limiter_release_ms = giga_core.clamp_f32(v, 15.0, 500.0)
+                s.cfg.channels[idx] = ch
+                s.dirty = true
             }
-            let nid = max_id + 1
-            let bank_nm = sb_bank_name(if s.sb_bank_filter == 0u64 { 0u64 } else { s.sb_bank_filter - 1u64 })
+        }
+        Msg.ToggleVstPicker => { s.vst_picker_open = !s.vst_picker_open }
+        Msg.CommitVstDirs => {
+            s.cfg.settings.extra_vst3_dirs = s.tf_vst_dirs.value.trim()
+            s.dirty = true
+        }
+        Msg.StartHotkeyRecord { kind, id } => {
+            s.hk_rec_target = kind
+            s.hk_rec_id = id
+            s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
+        }
+        Msg.CancelHotkeyRecord => {
+            s.hk_rec_target = 0u8
+            s.hk_rec_id = 0
+            s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
+        }
+        Msg.CommitRecordedHotkey { combo } => {
+            let tk = s.hk_rec_target
+            let tid = s.hk_rec_id
+            s.hk_rec_target = 0u8
+            s.hk_rec_id = 0
+            apply_hotkey_binding_pure(mut s, tk, tid, combo)
+            s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
+        }
+        Msg.ClearHotkeyBinding { kind, id } => {
+            apply_hotkey_binding_pure(mut s, kind, id, "")
+            s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
+        }
+        Msg.CreatePad => {
+            let nid = giga_model.alloc_pad_id(mut s.cfg)
+            let cats = all_sb_categories(s.cfg)
+            let bank_nm = if s.sb_bank_filter > 0u64 && (s.sb_bank_filter - 1u64) < cats.len() {
+                cats[s.sb_bank_filter - 1u64].clone()
+            } else {
+                "Main"
+            }
             let col_hex = sb_swatch_hex(s.cfg.sound_pads.len() % 8u64)
             s.cfg.sound_pads.push(giga_model.SoundPadModel {
                 id: nid,
@@ -795,9 +1485,115 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
             s.sb_editing_pad_id = nid
             s.sb_popout_open = true
             sync_popout_title(mut s)
-            if !was_open {
-                s.pop_icon_applied = false
+            sync_pad_textfields(mut s, nid)
+            if !was_open { s.pop_icon_applied = false }
+            s.dirty = true
+        }
+        Msg.DuplicatePad { id } => {
+            for i in 0u64..s.cfg.sound_pads.len() {
+                if s.cfg.sound_pads[i].id == id {
+                    let nid = giga_model.alloc_pad_id(mut s.cfg)
+                    let cp = s.cfg.sound_pads[i].clone()
+                    cp.id = nid
+                    cp.name = "${cp.name} (Copy)"
+                    cp.hotkey = ""
+                    s.cfg.sound_pads.push(cp)
+                    s.sb_editing_pad_id = nid
+                    sync_popout_title(mut s)
+                    sync_pad_textfields(mut s, nid)
+                    s.dirty = true
+                    break
+                }
             }
+        }
+        Msg.CommitPadName { id } => {
+            let nm = s.tf_pad_name.value.trim()
+            if !nm.is_empty() {
+                for i in 0u64..s.cfg.sound_pads.len() {
+                    if s.cfg.sound_pads[i].id == id {
+                        let p = s.cfg.sound_pads[i].clone()
+                        p.name = nm
+                        s.cfg.sound_pads[i] = p
+                        sync_popout_title(mut s)
+                        s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
+                        s.dirty = true
+                        break
+                    }
+                }
+            }
+        }
+        Msg.CommitPadEmoji { id } => {
+            let em = s.tf_pad_emoji.value.trim()
+            for i in 0u64..s.cfg.sound_pads.len() {
+                if s.cfg.sound_pads[i].id == id {
+                    let p = s.cfg.sound_pads[i].clone()
+                    p.emoji = em
+                    s.cfg.sound_pads[i] = p
+                    s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
+                    s.dirty = true
+                    break
+                }
+            }
+        }
+        Msg.ClearPadImage { id } => {
+            for i in 0u64..s.cfg.sound_pads.len() {
+                if s.cfg.sound_pads[i].id == id {
+                    let p = s.cfg.sound_pads[i].clone()
+                    p.image_path = ""
+                    s.cfg.sound_pads[i] = p
+                    s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
+                    s.dirty = true
+                    break
+                }
+            }
+        }
+        Msg.AddSbCategory => {
+            let cat = s.tf_sb_new_cat.value.trim()
+            if !cat.is_empty() {
+                let cats = all_sb_categories(s.cfg)
+                let dup = for i in 0u64..cats.len() {
+                    if std.text.eq_ignore_ascii_case(cats[i], cat) { break true }
+                } else { false }
+                if !dup {
+                    s.cfg.settings.soundboard_categories.push(cat)
+                    s.dirty = true
+                }
+                s.tf_sb_new_cat.set("")
+            }
+        }
+        Msg.DeleteSbCategory { name } => {
+            let kept = Vec.new<str>()
+            for i in 0u64..s.cfg.settings.soundboard_categories.len() {
+                if !std.text.eq_ignore_ascii_case(s.cfg.settings.soundboard_categories[i], name) {
+                    kept.push(s.cfg.settings.soundboard_categories[i].clone())
+                }
+            }
+            s.cfg.settings.soundboard_categories = kept
+            s.sb_bank_filter = 0u64
+            s.dirty = true
+        }
+        Msg.SetPadBankName { id, bank } => {
+            for i in 0u64..s.cfg.sound_pads.len() {
+                if s.cfg.sound_pads[i].id == id {
+                    let p = s.cfg.sound_pads[i].clone()
+                    p.bank = bank.clone()
+                    s.cfg.sound_pads[i] = p
+                    s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
+                    s.dirty = true
+                    break
+                }
+            }
+        }
+        Msg.SelectSettingsTab { idx } => {
+            s.settings_subtab = idx
+            if idx == 3u8 { s.tf_vst_dirs.set(s.cfg.settings.extra_vst3_dirs) }
+        }
+        Msg.ToggleMinimizeToTray => {
+            s.cfg.settings.minimize_to_tray_on_close = !s.cfg.settings.minimize_to_tray_on_close
+            s.dirty = true
+        }
+        Msg.ToggleAutoRenameMics => {
+            s.cfg.settings.auto_rename_virtual_mics = !s.cfg.settings.auto_rename_virtual_mics
             s.dirty = true
         }
         Msg.DeletePad { id } => {
@@ -821,6 +1617,7 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
         Msg.SelectPad { id } => {
             s.sb_editing_pad_id = id
             sync_popout_title(mut s)
+            sync_pad_textfields(mut s, id)
         }
         Msg.TogglePadPopout { id } => {
             if s.sb_popout_open && s.sb_editing_pad_id == id {
@@ -830,6 +1627,7 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
                 s.sb_editing_pad_id = id
                 s.sb_popout_open = true
                 sync_popout_title(mut s)
+                sync_pad_textfields(mut s, id)
                 if !was_open {
                     s.pop_icon_applied = false
                 }
@@ -840,6 +1638,7 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
             s.sb_studio_open = true
             s.tab = Tab.Soundboard
             sync_popout_title(mut s)
+            sync_pad_textfields(mut s, id)
         }
         Msg.ClosePadStudio => {
             s.sb_studio_open = false
@@ -1082,19 +1881,63 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
     }
 }
 
+priv fn apply_hotkey_binding_pure(mut s: AppState, kind: u8, id: i32, combo: str) {
+    match kind {
+        1u8 => {
+            if find_channel_by_id(s.cfg, id) is .Some(ci) {
+                let ch = s.cfg.channels[ci].clone()
+                ch.mute_hotkey = combo.clone()
+                s.cfg.channels[ci] = ch
+                s.dirty = true
+            }
+        }
+        2u8 => {
+            for mi in 0u64..s.cfg.mixes.len() {
+                if s.cfg.mixes[mi].id == id {
+                    let m = s.cfg.mixes[mi].clone()
+                    m.mute_hotkey = combo.clone()
+                    s.cfg.mixes[mi] = m
+                    s.dirty = true
+                    break
+                }
+            }
+        }
+        3u8 => {
+            for pi in 0u64..s.cfg.sound_pads.len() {
+                if s.cfg.sound_pads[pi].id == id {
+                    let p = s.cfg.sound_pads[pi].clone()
+                    p.hotkey = combo.clone()
+                    s.cfg.sound_pads[pi] = p
+                    s.dirty = true
+                    break
+                }
+            }
+        }
+        4u8 => {
+            s.cfg.settings.stop_all_sounds_hotkey = combo.clone()
+            s.dirty = true
+        }
+        5u8 => {
+            s.cfg.settings.toggle_monitor_mix_hotkey = combo.clone()
+            s.dirty = true
+        }
+        _ => ()
+    }
+}
+
 // =========================================================================
 // Exact Original Giga Vector Icons & Theme Controls (Charcoal & Mint-Teal)
 // =========================================================================
 
 @derive(Copy, Eq)
-priv enum GigaBtnTone {
+pub enum GigaBtnTone {
     Teal
     Danger
     Card
     Ghost
 }
 
-priv fn giga_btn_style(mut v: ui.View<Msg>, tone: GigaBtnTone) -> ui.StyleId {
+pub fn giga_btn_style(mut v: ui.View<Msg>, tone: GigaBtnTone) -> ui.StyleId {
     let base = match tone {
         GigaBtnTone.Teal => ui.Style.plain()
             .with_bg(col_teal())
@@ -1137,12 +1980,12 @@ priv fn giga_btn_style(mut v: ui.View<Msg>, tone: GigaBtnTone) -> ui.StyleId {
     })
 }
 
-priv fn giga_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone, msg: Msg) {
+pub fn giga_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone, move msg: Msg) {
     let st = giga_btn_style(mut v, tone)
-    v.button_styled(key, label, st, msg)
+    v.button_styled(key, label, st, move msg)
 }
 
-priv fn giga_badge(mut v: ui.View<Msg>, key: str, label: str, accent: bool) {
+pub fn giga_badge(mut v: ui.View<Msg>, key: str, label: str, accent: bool) {
     let bg = if accent { col_teal_dim() } else { ui.Color.from_rgb(0x26262Au32, 1.0) }
     let bd = if accent { col_teal().with_alpha(0.55) } else { col_border_subtle() }
     let fg = if accent { col_teal() } else { col_text_secondary() }
@@ -1158,7 +2001,7 @@ priv fn giga_badge(mut v: ui.View<Msg>, key: str, label: str, accent: bool) {
     v.text(key, label, st)
 }
 
-priv fn giga_card(mut v: ui.View<Msg>, key: str, highlight: bool, body: |mut ui.View<Msg>| -> ()) {
+pub fn giga_card(mut v: ui.View<Msg>, key: str, highlight: bool, body: |mut ui.View<Msg>| -> ()) {
     let st = v.style(ui.Style {
         bg: .Some(col_card()),
         border: .Some(if highlight { col_teal().with_alpha(0.55) } else { col_border_subtle() }),
@@ -1199,9 +2042,9 @@ priv fn giga_meter_slider(
     let usable = if w > thumb_sz + 4.0 { w - thumb_sz } else { 4.0 }
 
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: box_h } }) { mut v =>
-        let inc_msg = on_change(ui.kit.slider_step_by(value, 1, spec))
-        let dec_msg = on_change(ui.kit.slider_step_by(value, -1, spec))
-        v.button_box("a", "", .Fill, .Fill, action_st, inc_msg)
+        let inc_val = ui.kit.slider_step_by(value, 1, spec)
+        let dec_val = ui.kit.slider_step_by(value, -1, spec)
+        v.button_box("a", "", .Fill, .Fill, action_st, on_change(inc_val))
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
             if ev.kind is .Cancel { return .None }
             let span = ev.rect.w - thumb_sz
@@ -1209,8 +2052,8 @@ priv fn giga_meter_slider(
             let next = ui.kit.slider_from_ratio(r, spec)
             if next == value { .None } else { .Some(on_change(next)) }
         })
-        v.on_key(.Right, ui.Mods {}, inc_msg)
-        v.on_key(.Left, ui.Mods {}, dec_msg)
+        v.on_key(.Right, ui.Mods {}, on_change(inc_val))
+        v.on_key(.Left, ui.Mods {}, on_change(dec_val))
 
         v.row("tr", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(thumb_r * 0.5, 0.0) }) { mut v =>
             v.decorative()
@@ -1220,6 +2063,14 @@ priv fn giga_meter_slider(
                         let _ = v.live_box(vu_slot.to_u32())
                     }
                 }
+            }
+        }
+        if max_val > 1.05 {
+            let unity_x = thumb_r + (w - thumb_sz) * (1.0 / max_val)
+            let tick_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xF3F4F6u32, 0.45)) })
+            v.row("ut_r", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: unity_x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.col("ut", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: track_h + 6.0 }, style: tick_st }) { mut _v => }
             }
         }
         v.row("kr", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: thumb_x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -1259,7 +2110,7 @@ priv fn compute_mixer_vu_geom(s: AppState, vw: f32, vh: f32) -> MixerVuGeom {
 
     let scale = giga_core.clamp_f32(avail_w / 1380.0, 1.0, 1.38)
     let shrunk = s.shrink_mixes
-    let drawer_w: f32 = if s.fx_drawer_open || s.inspector_open { 378.0 } else { 0.0 }
+    let drawer_w: f32 = if s.fx_drawer_open || s.inspector_open || s.mix_editor_open || s.monitor_picker_open { 378.0 } else { 0.0 }
     let grid_w = giga_core.clamp_f32(avail_w - drawer_w, 860.0, 2600.0)
     let mix_count = if s.cfg.mixes.len() > 0 { s.cfg.mixes.len().to_f32() } else { 1.0 }
     let ch_count = if s.cfg.channels.len() > 0 { s.cfg.channels.len().to_f32() } else { 1.0 }
@@ -1405,7 +2256,7 @@ pub fn apply_live_vu_meters(s: AppState, vw: f32, vh: f32, mut fb: ui.engine.Fra
 }
 
 /// Range slider for FX Rack / Soundboard in exact original Giga mint-teal style.
-priv fn giga_param_slider(
+pub fn giga_param_slider(
     mut v: ui.View<Msg>,
     key: str,
     label: str,
@@ -1437,9 +2288,9 @@ priv fn giga_param_slider(
         v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 } }) { mut v =>
             let action_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
             let focus_owner = v.scope_id().child("action")
-            let inc_msg = on_change(ui.kit.slider_step_by(value, 1, spec))
-            let dec_msg = on_change(ui.kit.slider_step_by(value, -1, spec))
-            v.button_box("action", "", .Fill, .Fill, action_st, inc_msg)
+            let inc_val = ui.kit.slider_step_by(value, 1, spec)
+            let dec_val = ui.kit.slider_step_by(value, -1, spec)
+            v.button_box("action", "", .Fill, .Fill, action_st, on_change(inc_val))
             v.describe_label(label)
             v.describe_u64(0u8, pct)
             v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
@@ -1449,8 +2300,8 @@ priv fn giga_param_slider(
                 let next = ui.kit.slider_from_ratio(r, spec)
                 if next == value { .None } else { .Some(on_change(next)) }
             })
-            v.on_key(.Right, ui.Mods {}, inc_msg)
-            v.on_key(.Left, ui.Mods {}, dec_msg)
+            v.on_key(.Right, ui.Mods {}, on_change(inc_val))
+            v.on_key(.Left, ui.Mods {}, on_change(dec_val))
 
             let tr_st = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(0x313134u32, 1.0)), clip_children: true })
             let fl_st = v.style(ui.Style {
@@ -1506,9 +2357,9 @@ priv fn giga_eq_v_fader(
     v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: height } }) { mut v =>
         let action_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         let focus_owner = v.scope_id().child("action")
-        let inc_msg = on_change(ui.kit.slider_step_by(value, 1, spec))
-        let dec_msg = on_change(ui.kit.slider_step_by(value, -1, spec))
-        v.button_box("action", "", .Fill, .Fill, action_st, inc_msg)
+        let inc_val = ui.kit.slider_step_by(value, 1, spec)
+        let dec_val = ui.kit.slider_step_by(value, -1, spec)
+        v.button_box("action", "", .Fill, .Fill, action_st, on_change(inc_val))
         v.describe_label(label)
         v.describe_u64(0u8, pct)
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
@@ -1518,8 +2369,8 @@ priv fn giga_eq_v_fader(
             let next = ui.kit.slider_from_ratio(r, spec)
             if next == value { .None } else { .Some(on_change(next)) }
         })
-        v.on_key(.Up, ui.Mods {}, inc_msg)
-        v.on_key(.Down, ui.Mods {}, dec_msg)
+        v.on_key(.Up, ui.Mods {}, on_change(inc_val))
+        v.on_key(.Down, ui.Mods {}, on_change(dec_val))
 
         v.stack("visual", ui.Box.fill()) { mut v =>
             v.decorative()
@@ -1545,10 +2396,10 @@ priv fn giga_eq_v_fader(
 }
 
 /// Exact original Giga Mute Speaker Button (`theme.rs:mute_button`), zero wrapper row + lean GPU primitives.
-priv fn draw_mute_btn(mut v: ui.View<Msg>, key: str, muted: bool, sz: f32, btn_st: ui.StyleId, msg: Msg) {
+priv fn draw_mute_btn(mut v: ui.View<Msg>, key: str, muted: bool, sz: f32, btn_st: ui.StyleId, move msg: Msg) {
     let ox = (sz - 18.0) * 0.5
     v.stack(key, ui.Box { w: .Fixed { pt: sz }, h: .Fixed { pt: sz } }) { mut v =>
-        v.button_box("a", "", .Fill, .Fill, btn_st, msg)
+        v.button_box("a", "", .Fill, .Fill, btn_st, move msg)
         v.canvas_static("s", ui.Size.new(sz, sz)) { mut c =>
             let ink = if muted { col_red() } else { col_text_secondary() }
             let st = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
@@ -1569,10 +2420,10 @@ priv fn draw_mute_btn(mut v: ui.View<Msg>, key: str, muted: bool, sz: f32, btn_s
 }
 
 /// Exact original Giga FX Waveform Button (`theme.rs:fx_waveform_button`), zero wrapper row.
-priv fn draw_fx_wave_btn(mut v: ui.View<Msg>, key: str, fx_on: bool, sz: f32, btn_st: ui.StyleId, msg: Msg) {
+priv fn draw_fx_wave_btn(mut v: ui.View<Msg>, key: str, fx_on: bool, sz: f32, btn_st: ui.StyleId, move msg: Msg) {
     let ox = (sz - 18.0) * 0.5
     v.stack(key, ui.Box { w: .Fixed { pt: sz }, h: .Fixed { pt: sz } }) { mut v =>
-        v.button_box("a", "", .Fill, .Fill, btn_st, msg)
+        v.button_box("a", "", .Fill, .Fill, btn_st, move msg)
         v.canvas_static("f", ui.Size.new(sz, sz)) { mut c =>
             let ink = if fx_on { col_green_fx() } else { col_text_muted() }
             let st = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
@@ -1601,7 +2452,7 @@ priv fn draw_rrect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32,
 }
 
 /// Exact 1:1 coordinate translation of original Giga's 24x24 `assets/icons/svg/*.svg` category icons!
-priv fn draw_cat_glyph(mut v: ui.View<Msg>, key: str, icon_kind: str, fallback_id: i32, ink: ui.Color, sz: f32) {
+pub fn draw_cat_glyph(mut v: ui.View<Msg>, key: str, icon_kind: str, fallback_id: i32, ink: ui.Color, sz: f32) {
     let kind: i32 = if icon_kind == "System" { 1 }
         else if icon_kind == "Game" { 2 }
         else if icon_kind == "Browser" { 3 }
@@ -1742,7 +2593,7 @@ priv fn draw_cat_glyph(mut v: ui.View<Msg>, key: str, icon_kind: str, fallback_i
 }
 
 /// Exact 1:1 translation of original Giga's 24x24 `trash.svg` delete button.
-priv fn draw_trash_btn(mut v: ui.View<Msg>, key: str, sz: f32, msg: Msg) {
+priv fn draw_trash_btn(mut v: ui.View<Msg>, key: str, sz: f32, move msg: Msg) {
     let btn_st = v.style(ui.Style {
         bg: .Some(ui.Color.clear()),
         radius: 6.0,
@@ -1752,7 +2603,7 @@ priv fn draw_trash_btn(mut v: ui.View<Msg>, key: str, sz: f32, msg: Msg) {
         border: .Some(ui.Color.clear()),
     })
     v.stack(key, ui.Box { w: .Fixed { pt: sz }, h: .Fixed { pt: sz } }) { mut v =>
-        v.button_box("act", "", .Fill, .Fill, btn_st, msg)
+        v.button_box("act", "", .Fill, .Fill, btn_st, move msg)
         v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             v.canvas_static("tr_c", ui.Size.new(15.0, 15.0)) { mut c =>
@@ -1823,7 +2674,7 @@ priv fn draw_blood_edge_top(mut v: ui.View<Msg>, _vw: f32) {
 }
 
 /// Exact original Giga Horizontal VU Meter (Charcoal & Mint-Teal).
-priv fn draw_giga_meter(mut v: ui.View<Msg>, key: str, level: f32, width: f32) {
+pub fn draw_giga_meter(mut v: ui.View<Msg>, key: str, level: f32, width: f32) {
     let lv = giga_core.clamp_f32(level, 0.0, 1.0)
     let cw = if width < 60.0 { 60.0 } else { width }
     v.canvas_static(key, ui.Size.new(cw, 8.0)) { mut c =>
@@ -2011,7 +2862,6 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
         })
 
         let mon_mix_nm = mix_name_by_id(s.cfg, s.cfg.monitor_mix_id)
-        let next_mix = next_monitor_mix_id(s.cfg, s.cfg.monitor_mix_id)
         let mon_dev_nm = resolve_device_label(s.devices, s.cfg.monitor_device_id)
 
         v.row("mixer_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
@@ -2019,7 +2869,7 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
 
             v.row("mx_hdr_r", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 v.stack("lst_mix_pill", ui.Box { w: .Hug, h: .Fixed { pt: ctrl_h } }) { mut v =>
-                    v.button_box("act", "", .Fill, .Fill, pill_st, .SelectMonitorMix { id: next_mix })
+                    v.button_box("act", "", .Fill, .Fill, pill_st, .ToggleMonitorPicker)
                     v.row("in", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 6.0 }) { mut v =>
                         v.decorative()
                         v.text("p", "Listening to", pre_st)
@@ -2029,7 +2879,7 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
                 }
 
                 v.stack("lst_dev_pill", ui.Box { w: .Hug, h: .Fixed { pt: ctrl_h } }) { mut v =>
-                    v.button_box("act", "", .Fill, .Fill, pill_st, .ToggleMonitorMute)
+                    v.button_box("act", "", .Fill, .Fill, pill_st, .ToggleMonitorPicker)
                     v.row("in", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 6.0 }) { mut v =>
                         v.decorative()
                         v.text("p", "on", pre_st)
@@ -2037,6 +2887,8 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
                         v.text("c", if s.cfg.monitor_muted { "MUTED" } else { "v" }, pre_st)
                     }
                 }
+
+                giga_btn(mut v, "btn_mini", "Mini", if s.mini_mixer_open { .Teal } else { .Card }, .ToggleMiniMixer)
 
                 let sh_st = v.style(ui.Style {
                     bg: .Some(if shrunk { col_teal_dim() } else { col_card() }),
@@ -2081,9 +2933,43 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
         v.end_memo(move mg_hdr)
     }
 
+    // Safety banners (Disconnected Monitor / Live Mic Monitoring / Missing Virtual Driver)
+    let mic_live_in_mon = for ci in 0u64..s.cfg.channels.len() {
+        if s.cfg.channels[ci].source_type == 1 && !s.cfg.channels[ci].muted {
+            if giga_model.find_cell(s.cfg, s.cfg.channels[ci].id, s.cfg.monitor_mix_id) is .Some(mc) && mc.routed && !mc.muted {
+                break true
+            }
+        }
+    } else { false }
+    if (!s.monitor_ok && s.daemon_online) || mic_live_in_mon || (s.daemon_online && !s.stats.usb_driver_ok) {
+        let ban_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x2E2214u32, 1.0)),
+            border: .Some(col_amber().with_alpha(0.6)),
+            border_w: 1.0,
+            radius: 8.0,
+            pad: ui.Insets.xy(12.0, 6.0),
+        })
+        let ban_txt = v.style(ui.Style.plain().with_color(col_amber()).with_font(ui.Font.sized(11.5, ui.FACE_MEDIUM)))
+        v.row("mx_banners", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0, style: ban_st }) { mut v =>
+            let msg_s = if !s.monitor_ok && s.daemon_online {
+                "Monitor output disconnected — open Monitoring to choose a live headset or wait for Bluetooth reconnect."
+            } else if mic_live_in_mon {
+                "Live microphone monitoring is active in your listening mix (may cause voice echo)."
+            } else {
+                "BSS Virtual Audio Driver not detected — install it in Settings -> Virtual Audio for virtual outputs & mics."
+            }
+            v.text("bt", msg_s, ban_txt)
+            if !s.monitor_ok && s.daemon_online {
+                sb_mini_btn(mut v, "ba_mon", "Choose Output", .Teal, .ToggleMonitorPicker)
+            } else if s.daemon_online && !s.stats.usb_driver_ok {
+                sb_mini_btn(mut v, "ba_drv", "Virtual Audio", .Teal, .SelectTab { tab: .Settings })
+            }
+        }
+    }
+
     // --- 2. Fluid Full-Screen Matrix Grid (Exact `views/mixer.rs` math!) ---
     let max_vol: f32 = if s.cfg.settings.allow_volume_boost { 1.5 } else { 1.0 }
-    let drawer_w: f32 = if s.fx_drawer_open || s.inspector_open { 378.0 } else { 0.0 }
+    let drawer_w: f32 = if s.fx_drawer_open || s.inspector_open || s.mix_editor_open || s.monitor_picker_open { 378.0 } else { 0.0 }
     let grid_w = giga_core.clamp_f32(avail_w - drawer_w, 860.0, 2600.0)
     let mix_count = if s.cfg.mixes.len() > 0 { s.cfg.mixes.len().to_f32() } else { 1.0 }
     let ch_count = if s.cfg.channels.len() > 0 { s.cfg.channels.len().to_f32() } else { 1.0 }
@@ -2231,6 +3117,7 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
                         v.col("mx_strip_$mid", ui.Box { w: .Fixed { pt: mix_col_w }, h: .Fixed { pt: header_h }, style: mcard_st }) { mut v =>
                             v.stack("mx_stk_$mid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                                 v.button_box("mx_pick_$mid", "", .Fill, .Fill, mx_click_st, .SelectMonitorMix { id: mid })
+                                v.on_right_click(.OpenMixEditor { id: mid })
                                 v.row("mx_row_$mid", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(11.0, 4.0), align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
                                     v.row("mx_l_$mid", ui.Box { w: .Hug, align: .Center, gap: 9.0 }) { mut v =>
                                         v.decorative()
@@ -2243,6 +3130,7 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
                                         }
                                     }
                                     v.row("mx_act_$mid", ui.Box { w: .Hug, align: .Center, gap: 3.0 }) { mut v =>
+                                        sb_mini_btn(mut v, "mx_ed_$mid", "...", if s.mix_editor_open && s.mix_editor_id == mid { .Teal } else { .Ghost }, .OpenMixEditor { id: mid })
                                         if mid > 4 && s.cfg.mixes.len() > 1 {
                                             draw_trash_btn(mut v, "mx_del_$mid", mute_sz, .DeleteMix { id: mid })
                                         }
@@ -2373,11 +3261,15 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
             v.end_memo(move mg_grid)
         }
 
-        // Slide-out FX Drawer OR Channel Inspector Drawer
+        // Slide-out FX Drawer / Channel Inspector / Mix Editor / Monitor & Smart Switch
         if s.fx_drawer_open {
             draw_fx_drawer(s, mut v)
         } else if s.inspector_open {
-            draw_channel_inspector(s, mut v)
+            draw_channel_inspector_full(s, mut v)
+        } else if s.mix_editor_open {
+            draw_mix_editor_drawer(s, mut v)
+        } else if s.monitor_picker_open {
+            draw_monitor_picker_drawer(s, mut v)
         }
     }
 }
@@ -2509,7 +3401,13 @@ priv fn draw_fx_drawer(s: AppState, mut v: ui.View<Msg>) {
 
         v.row("fxd_byp", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
             ui.kit.switch(mut v, "fxd_sw_byp", "Bypass All", d.master_bypass, .ToggleMasterBypass, .Dark)
-            giga_badge(mut v, "fxd_gr", "Comp ${db_1dp(m.comp_gain_red_db)} | Lim ${db_1dp(m.limiter_gain_red_db)}", true)
+            v.row("fxd_cp_r", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                sb_mini_btn(mut v, "fxd_cp", "Copy", .Ghost, .CopyChannelFx { id: cid })
+                if s.copied_dsp is .Some(_) {
+                    sb_mini_btn(mut v, "fxd_ps", "Paste", .Card, .PasteChannelFx { id: cid })
+                }
+                giga_badge(mut v, "fxd_gr", "Comp ${db_1dp(m.comp_gain_red_db)}", true)
+            }
         }
 
         v.scroll("fxd_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
@@ -2517,10 +3415,16 @@ priv fn draw_fx_drawer(s: AppState, mut v: ui.View<Msg>) {
                 ui.kit.switch(mut v, "fxd_sw_g", "Input Gain & Pan", d.gain_enabled, .ToggleGain, .Dark)
                 giga_param_slider(mut v, "fxd_sl_g", "Trim", db_1dp(d.gain_db), d.gain_db, -24.0, 24.0, 0.5, sl_w, d.gain_enabled && !d.master_bypass) { nv => Msg.SetGainDb { v: nv } }
                 giga_param_slider(mut v, "fxd_sl_p", "Pan", "${pct_int(d.pan)}%", d.pan, -1.0, 1.0, 0.05, sl_w, d.gain_enabled && !d.master_bypass) { nv => Msg.SetPan { v: nv } }
+                ui.kit.switch(mut v, "fxd_sw_mono", "Mono Downmix", d.mono_downmix, .ToggleMono, .Dark)
             }
 
             v.col("fxd_ns", ui.Box { w: .Fill, gap: 6.0, style: if d.noise_supp_enabled && !d.master_bypass { mod_on_st } else { mod_st } }) { mut v =>
                 ui.kit.switch(mut v, "fxd_sw_ns", "DeepFilterNet 3 Denoise", d.noise_supp_enabled, .ToggleNoiseSupp, .Dark)
+                v.row("fxd_ns_pre", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    sb_mini_btn(mut v, "df_50", "Light 50%", .Ghost, .SetNoiseStrength { v: 0.50 })
+                    sb_mini_btn(mut v, "df_85", "Studio 85%", .Ghost, .SetNoiseStrength { v: 0.85 })
+                    sb_mini_btn(mut v, "df_100", "Max 100%", .Ghost, .SetNoiseStrength { v: 1.0 })
+                }
                 giga_param_slider(mut v, "fxd_sl_hpf", "High-Pass", "${d.high_pass_hz.to_i64()} Hz", d.high_pass_hz, 20.0, 250.0, 5.0, sl_w, d.noise_supp_enabled && !d.master_bypass) { nv => Msg.SetHighPassHz { v: nv } }
                 giga_param_slider(mut v, "fxd_sl_nss", "Strength", "${pct_int(d.noise_strength)}%", d.noise_strength, 0.0, 1.0, 0.05, sl_w, d.noise_supp_enabled && !d.master_bypass) { nv => Msg.SetNoiseStrength { v: nv } }
             }
@@ -2528,6 +3432,7 @@ priv fn draw_fx_drawer(s: AppState, mut v: ui.View<Msg>) {
             v.col("fxd_gate", ui.Box { w: .Fill, gap: 6.0, style: if d.gate_enabled && !d.master_bypass { mod_on_st } else { mod_st } }) { mut v =>
                 ui.kit.switch(mut v, "fxd_sw_gt", "Noise Gate", d.gate_enabled, .ToggleGate, .Dark)
                 giga_param_slider(mut v, "fxd_sl_gt", "Threshold", db_1dp(d.gate_threshold_db), d.gate_threshold_db, -80.0, 0.0, 1.0, sl_w, d.gate_enabled && !d.master_bypass) { nv => Msg.SetGateThresh { v: nv } }
+                giga_param_slider(mut v, "fxd_sl_grl", "Release", "${d.gate_release_ms.to_i64()} ms", d.gate_release_ms, 10.0, 800.0, 10.0, sl_w, d.gate_enabled && !d.master_bypass) { nv => Msg.SetGateRelease { v: nv } }
                 giga_param_slider(mut v, "fxd_sl_gr", "Floor Range", db_1dp(d.gate_range_db), d.gate_range_db, -80.0, 0.0, 1.0, sl_w, d.gate_enabled && !d.master_bypass) { nv => Msg.SetGateRange { v: nv } }
             }
 
@@ -2559,7 +3464,7 @@ priv fn draw_fx_drawer(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_eq_curve_canvas(d: giga_model.DspConfigModel, sr_i32: i32, plot_w: f32, mut v: ui.View<Msg>) {
+priv fn draw_eq_curve_canvas(d: giga_model.DspConfigModel, sr_i32: i32, rta: Vec<f32>, sel_band: u64, plot_w: f32, mut v: ui.View<Msg>) {
     let sr = sr_i32.to_f64()
     let coeffs: [giga_core.BiquadCoeffs; 8] = [giga_core.BiquadCoeffs {}; 8]
     let enabled: [bool; 8] = [false; 8]
@@ -2593,7 +3498,7 @@ priv fn draw_eq_curve_canvas(d: giga_model.DspConfigModel, sr_i32: i32, plot_w: 
     })
     let eq_active = d.eq_enabled && !d.master_bypass
     let cw = giga_core.clamp_f32(plot_w, 540.0, 1800.0)
-    v.canvas_static_styled("eq_curve_plot", ui.Size.new(cw, 152.0), box_st) { mut c =>
+    v.canvas_static_styled("eq_curve_plot", ui.Size.new(cw, 162.0), box_st) { mut c =>
         let w = c.bounds.w
         let h = c.bounds.h
         let mid_y = h * 0.5
@@ -2605,6 +3510,23 @@ priv fn draw_eq_curve_canvas(d: giga_model.DspConfigModel, sr_i32: i32, plot_w: 
         c.line(ui.canvas.Pt.new(0.0, mid_y), ui.canvas.Pt.new(w, mid_y), zero_st)
         c.line(ui.canvas.Pt.new(0.0, h * 0.67), ui.canvas.Pt.new(w, h * 0.67), grid_st)
         c.line(ui.canvas.Pt.new(0.0, h * 0.84), ui.canvas.Pt.new(w, h * 0.84), grid_st)
+
+        // Live 64-band RTA spectrum overlay behind the EQ curve!
+        if !rta.is_empty() {
+            let n_rta = rta.len()
+            let r_step = w / n_rta.to_f32()
+            let r_bw = giga_core.clamp_f32(r_step * 0.72, 2.0, 14.0)
+            let rta_ink = col_teal().with_alpha(0.22)
+            for ri in 0u64..n_rta {
+                let db_v = giga_core.clamp_f32(rta[ri], -90.0, 0.0)
+                let norm = (db_v + 90.0) / 90.0
+                if norm > 0.03 {
+                    let rx = ri.to_f32() * r_step + r_step * 0.5
+                    let ry = h - norm * (h - 6.0)
+                    c.line(ui.canvas.Pt.new(rx, h - 2.0), ui.canvas.Pt.new(rx, ry), ui.canvas.StrokeStyle { width: r_bw, ink: rta_ink })
+                }
+            }
+        }
 
         let log_min: f64 = 1.30103
         let log_span: f64 = 3.0
@@ -2647,7 +3569,7 @@ priv fn draw_eq_curve_canvas(d: giga_model.DspConfigModel, sr_i32: i32, plot_w: 
             prev_pt = cur_pt
         }
 
-        // Exact 8 rainbow band control nodes from `fx_rack.rs`
+        // Exact 8 rainbow band control nodes (selected band highlighted larger!)
         for bi in 0u64..8u64 {
             if enabled[bi] && b_freqs[bi] >= 20.0 {
                 let lf = std.f64.log10(b_freqs[bi])
@@ -2656,15 +3578,16 @@ priv fn draw_eq_curve_canvas(d: giga_model.DspConfigModel, sr_i32: i32, plot_w: 
                 let g_cl = if eq_active { giga_core.clamp_f64(b_gains[bi], -15.0, 15.0) } else { 0.0 }
                 let by = mid_y - ((g_cl / 16.0) * (h * 0.44).to_f64()).to_f32()
                 let bc = eq_band_color(bi)
+                let is_sel = bi == sel_band
                 c.line(
                     ui.canvas.Pt.new(bx, by),
                     ui.canvas.Pt.new(bx + 0.1, by),
-                    ui.canvas.StrokeStyle { width: 9.0, ink: if eq_active { bc } else { col_text_muted() }, caps: ui.CAP_ROUND },
+                    ui.canvas.StrokeStyle { width: if is_sel { 13.0 } else { 9.0 }, ink: if eq_active { bc } else { col_text_muted() }, caps: ui.CAP_ROUND },
                 )
                 c.line(
                     ui.canvas.Pt.new(bx, by),
                     ui.canvas.Pt.new(bx + 0.1, by),
-                    ui.canvas.StrokeStyle { width: 4.0, ink: col_text_primary(), caps: ui.CAP_ROUND },
+                    ui.canvas.StrokeStyle { width: if is_sel { 5.5 } else { 4.0 }, ink: col_text_primary(), caps: ui.CAP_ROUND },
                 )
             }
         }
@@ -2674,30 +3597,35 @@ priv fn draw_eq_curve_canvas(d: giga_model.DspConfigModel, sr_i32: i32, plot_w: 
 priv fn draw_fx_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32) {
     let title_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(22.0, ui.FACE_BOLD)))
     let dim_txt = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.sized(10.5, ui.FACE_REGULAR)))
+    let sec_st = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.sized(10.5, ui.FACE_BOLD)))
     let mono_c_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.aligned(11.0, ui.FACE_TABULAR_MONO, .Center)))
     let dim_c_st = v.style(ui.Style.plain().with_color(col_text_muted()).with_font(ui.Font.aligned(10.0, ui.FACE_REGULAR, .Center)))
 
     let idx_opt = find_channel_by_id(s.cfg, s.selected_channel_id)
     let .Some(idx) = idx_opt else { return }
-    let cid = s.cfg.channels[idx].id
-    let cname = s.cfg.channels[idx].name
-    let d = s.cfg.channels[idx].dsp
+    let ch = s.cfg.channels[idx]
+    let cid = ch.id
+    let cname = ch.name
+    let d = ch.dsp
     let m = find_ch_meter(s.ch_meters, cid)
 
     let outer_w = giga_core.clamp_f32(avail_w, 900.0, 1420.0)
     let eq_plot_w = outer_w - 28.0
     let mod_sl_w = giga_core.clamp_f32((outer_w - 20.0) / 3.0 - 26.0, 180.0, 420.0)
 
-    let fx_static_stamp = stamp_mix(s.ui_rev, outer_w.to_u64())
-
     v.col("fx_wrap", ui.Box { w: .Fixed { pt: outer_w }, gap: 12.0 }) { mut v =>
+        // Top Bar: Back + Title + Telemetry Badge + Copy/Paste + Bypass + Save
         v.row("fx_top", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
             v.row("fx_tl", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
                 giga_btn(mut v, "fx_back", "< Mixer", .Card, .SelectTab { tab: .Mixer })
                 v.text("fx_ch_title", "$cname — Audio Effects", title_st)
-                giga_badge(mut v, "fx_gr_pill", "De-Ess ${db_1dp(m.de_esser_gain_red_db)} | Comp ${db_1dp(m.comp_gain_red_db)} | Lim ${db_1dp(m.limiter_gain_red_db)}", true)
+                giga_badge(mut v, "fx_gr_pill", "Gate: ${if !d.gate_enabled { "Off" } else if m.gate_open { "Open" } else { "Shut" }} | De-Ess ${db_1dp(m.de_esser_gain_red_db)} | Comp ${db_1dp(m.comp_gain_red_db)} | Lim ${db_1dp(m.limiter_gain_red_db)}", true)
             }
-            v.row("fx_tr", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.row("fx_tr", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                giga_btn(mut v, "fx_cp", "Copy FX", .Card, .CopyChannelFx { id: cid })
+                if s.copied_dsp is .Some(_) {
+                    giga_btn(mut v, "fx_ps", "Paste FX", .Card, .PasteChannelFx { id: cid })
+                }
                 ui.kit.switch(mut v, "fx_bypass_sw", "Bypass All", d.master_bypass, .ToggleMasterBypass, .Dark)
                 if s.dirty {
                     giga_btn(mut v, "fx_save", "Save *", .Teal, .SaveAndReload)
@@ -2705,24 +3633,40 @@ priv fn draw_fx_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32) {
             }
         }
 
-        // Memoize channel pills + 8-Band EQ curve (520 trig evals!) + all 6 DSP cards on ui_rev (0% cost on meter ticks!)
-        if v.begin_memo("m_fx_body", fx_static_stamp) is .Some(mg_fx) {
-        // Channel selector pills
-        v.row("fx_ch_row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
-            for ci in 0u64..s.cfg.channels.len() {
-                let ch_id = s.cfg.channels[ci].id
-                let ch_nm = s.cfg.channels[ci].name
-                giga_btn(mut v, "fx_pick_$ch_id", ch_nm, if ch_id == cid { .Teal } else { .Card }, .SelectChannel { id: ch_id })
+        // Channel selector + Studio Chain Presets bar
+        v.row("fx_ch_row", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+            v.row("fx_ch_pills", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                for ci in 0u64..s.cfg.channels.len() {
+                    let ch_id = s.cfg.channels[ci].id
+                    let ch_nm = s.cfg.channels[ci].name
+                    sb_mini_btn(mut v, "fx_pick_$ch_id", ch_nm, if ch_id == cid { .Teal } else { .Ghost }, .SelectChannel { id: ch_id })
+                }
+            }
+            v.row("fx_presets", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                v.text("pr_l", "STUDIO CHAIN:", sec_st)
+                sb_mini_btn(mut v, "pr_0", "Broadcast Pro", .Card, .ApplyStudioPreset { idx: 0u64 })
+                sb_mini_btn(mut v, "pr_1", "Clean Mic", .Ghost, .ApplyStudioPreset { idx: 1u64 })
+                sb_mini_btn(mut v, "pr_2", "Warm Podcast", .Ghost, .ApplyStudioPreset { idx: 2u64 })
+                sb_mini_btn(mut v, "pr_3", "Music Bass", .Ghost, .ApplyStudioPreset { idx: 3u64 })
+                sb_mini_btn(mut v, "pr_4", "Reset Flat", .Danger, .ApplyStudioPreset { idx: 4u64 })
             }
         }
 
-        // 8-Band Parametric EQ Card
+        // 8-Band Parametric EQ + Live 64-Band RTA + Selected Band Controls
         giga_card(mut v, "fx_eq_card", d.eq_enabled && !d.master_bypass) { mut v =>
-            v.row("eq_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
-                ui.kit.switch(mut v, "sw_eq", "Pro 8-Band Parametric EQ", d.eq_enabled, .ToggleEq, .Dark)
-                giga_badge(mut v, "eq_badge", "20 Hz — 20 kHz", d.eq_enabled && !d.master_bypass)
+            v.row("eq_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                v.row("eq_hl", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                    ui.kit.switch(mut v, "sw_eq", "Pro 8-Band 64-Bit Parametric EQ + Live RTA", d.eq_enabled, .ToggleEq, .Dark)
+                    giga_badge(mut v, "eq_badge", "20 Hz — 20 kHz", d.eq_enabled && !d.master_bypass)
+                }
+                v.row("eq_pre", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                    sb_mini_btn(mut v, "eqp_0", "Flat", .Ghost, .ApplyEqPreset { idx: 0u64 })
+                    sb_mini_btn(mut v, "eqp_1", "Voice Clarity", .Ghost, .ApplyEqPreset { idx: 1u64 })
+                    sb_mini_btn(mut v, "eqp_2", "Radio Bass", .Ghost, .ApplyEqPreset { idx: 2u64 })
+                    sb_mini_btn(mut v, "eqp_3", "Hi-Fi Smile", .Ghost, .ApplyEqPreset { idx: 3u64 })
+                }
             }
-            draw_eq_curve_canvas(d, s.cfg.settings.sample_rate, eq_plot_w, mut v)
+            draw_eq_curve_canvas(d, s.cfg.settings.sample_rate, s.rta_bins, s.selected_eq_band, eq_plot_w, mut v)
             v.row("eq_scale", ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
                 v.text("eq_f0", "20 Hz", dim_txt)
                 v.text("eq_f1", "100 Hz", dim_txt)
@@ -2738,11 +3682,19 @@ priv fn draw_fx_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32) {
                 radius: 8.0,
                 pad: ui.Insets.xy(6.0, 7.0),
             })
+            let slot_sel_st = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(0x1E2224u32, 1.0)),
+                border: .Some(col_teal().with_alpha(0.75)),
+                border_w: 1.3,
+                radius: 8.0,
+                pad: ui.Insets.xy(6.0, 7.0),
+            })
             v.row("eq_bands", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
                 for bi in 0u64..d.eq_bands.len() {
                     let b = d.eq_bands[bi]
                     let bc = eq_band_color(bi)
                     let b_on = b.enabled && d.eq_enabled && !d.master_bypass
+                    let is_sel = bi == s.selected_eq_band
                     let b_btn_st = v.style(ui.Style {
                         bg: .Some(if b.enabled { bc.with_alpha(0.22) } else { col_card() }),
                         border: .Some(if b.enabled { bc } else { col_border_subtle() }),
@@ -2753,59 +3705,147 @@ priv fn draw_fx_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32) {
                         text_align: .Some(.Center),
                         hover_bg: .Some(col_card_hover()),
                     })
-                    v.col("eq_b_$bi", ui.Box { w: .Fill, align: .Center, gap: 5.0, style: slot_st }) { mut v =>
-                        v.button_box("eq_en_$bi", "B${bi + 1}", .Fill, .Fixed { pt: 22.0 }, b_btn_st, .ToggleEqBand { band: bi })
+                    v.col("eq_b_$bi", ui.Box { w: .Fill, align: .Center, gap: 4.0, style: if is_sel { slot_sel_st } else { slot_st } }) { mut v =>
+                        v.row("eq_bh_$bi", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                            v.button_box("eq_en_$bi", "B${bi + 1}", .Fill, .Fixed { pt: 22.0 }, b_btn_st, .ToggleEqBand { band: bi })
+                            sb_mini_btn(mut v, "eq_ed_$bi", "Ed", if is_sel { .Teal } else { .Ghost }, .SelectEqBand { band: bi })
+                        }
                         v.text("eq_tp_$bi", eq_type_label(b.filter_type), dim_c_st)
-                        giga_eq_v_fader(mut v, "eq_sl_$bi", "Band ${bi + 1} Gain dB", b.gain_db, 94.0, bc, b_on) { nv => Msg.SetEqBandGain { band: bi, db: nv } }
+                        giga_eq_v_fader(mut v, "eq_sl_$bi", "Band ${bi + 1} Gain dB", b.gain_db, 86.0, bc, b_on) { nv => Msg.SetEqBandGain { band: bi, db: nv } }
                         v.text("eq_gn_$bi", db_1dp(b.gain_db), if b_on { mono_c_st } else { dim_c_st })
                         v.text("eq_fr_$bi", "${freq_short(b.frequency_hz)} · Q${q_1dp(b.q)}", dim_c_st)
                     }
                 }
             }
+
+            // Selected Band Detail Inspector (Filter Type + Frequency + Q + Reset)
+            if s.selected_eq_band < d.eq_bands.len() {
+                let sb_i = s.selected_eq_band
+                let sb = d.eq_bands[sb_i]
+                let b_on = sb.enabled && d.eq_enabled && !d.master_bypass
+                let sub_bar_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(0x161618u32, 1.0)),
+                    border: .Some(col_border_subtle()),
+                    border_w: 1.0,
+                    radius: 8.0,
+                    pad: ui.Insets.xy(10.0, 8.0),
+                })
+                v.col("eq_sel_bar", ui.Box { w: .Fill, gap: 6.0, style: sub_bar_st }) { mut v =>
+                    v.row("eqs_h", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
+                        v.text("eqs_l", "BAND ${sb_i + 1} FILTER TYPE & PARAMETERS", sec_st)
+                        v.row("eqs_types", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                            for ft in 0i32..7i32 {
+                                sb_mini_btn(mut v, "eqft_$ft", eq_type_label(ft), if sb.filter_type == ft { .Teal } else { .Ghost }, .SetEqBandType { band: sb_i, ftype: ft })
+                            }
+                            sb_mini_btn(mut v, "eq_rst_b", "Reset", .Danger, .ResetEqBand { band: sb_i })
+                        }
+                    }
+                    let bw3 = giga_core.clamp_f32((outer_w - 84.0) / 3.0, 180.0, 420.0)
+                    v.row("eqs_sls", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                        giga_param_slider(mut v, "eqs_fr", "Frequency", freq_short(sb.frequency_hz), sb.frequency_hz, 20.0, 20000.0, 10.0, bw3, b_on) { nv => Msg.SetEqBandFreq { band: sb_i, hz: nv } }
+                        giga_param_slider(mut v, "eqs_gn", "Gain", db_1dp(sb.gain_db), sb.gain_db, -15.0, 15.0, 0.5, bw3, b_on) { nv => Msg.SetEqBandGain { band: sb_i, db: nv } }
+                        giga_param_slider(mut v, "eqs_q", "Bandwidth (Q)", q_1dp(sb.q), sb.q, 0.2, 16.0, 0.1, bw3, b_on) { nv => Msg.SetEqBandQ { band: sb_i, q: nv } }
+                    }
+                }
+            }
         }
 
-        // Row 1: Gain/Pan | DeepFilterNet 3 | Noise Gate
+        // Row 1: Compressor (with Live Transfer Curve + GR!) | De-Esser (with Sibilance Visualizer + Listen!)
+        let half_sl_w = giga_core.clamp_f32((outer_w - 72.0) / 4.0, 150.0, 320.0)
+        let half_cv_w = giga_core.clamp_f32((outer_w - 58.0) * 0.5, 280.0, 660.0)
+        v.row("fx_row_3", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            giga_card(mut v, "fx_comp_card", d.comp_enabled && !d.master_bypass) { mut v =>
+                v.row("cmp_h", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    ui.kit.switch(mut v, "sw_comp", "Broadcast Compressor", d.comp_enabled, .ToggleComp, .Dark)
+                    v.row("cmp_p", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                        sb_mini_btn(mut v, "cp0", "Gentle", .Ghost, .ApplyCompPreset { idx: 0u64 })
+                        sb_mini_btn(mut v, "cp1", "Broadcast", .Ghost, .ApplyCompPreset { idx: 1u64 })
+                        sb_mini_btn(mut v, "cp2", "Punch", .Ghost, .ApplyCompPreset { idx: 2u64 })
+                    }
+                }
+                draw_comp_curve_canvas(d, m, half_cv_w, mut v)
+                let c_on = d.comp_enabled && !d.master_bypass
+                v.row("cmp_r1", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                    giga_param_slider(mut v, "sl_cth", "Threshold", db_1dp(d.comp_threshold_db), d.comp_threshold_db, -60.0, 0.0, 1.0, half_sl_w, c_on) { nv => Msg.SetCompThresh { v: nv } }
+                    giga_param_slider(mut v, "sl_cmk", "Makeup", db_1dp(d.comp_makeup_db), d.comp_makeup_db, -6.0, 24.0, 0.5, half_sl_w, c_on) { nv => Msg.SetCompMakeup { v: nv } }
+                }
+                v.row("cmp_r2", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                    giga_param_slider(mut v, "sl_crat", "Ratio", "${q_1dp(d.comp_ratio)}:1", d.comp_ratio, 1.0, 20.0, 0.5, half_sl_w, c_on) { nv => Msg.SetCompRatio { v: nv } }
+                    giga_param_slider(mut v, "sl_chpf", "Sidechain HPF", "${d.comp_sc_hpf_hz.to_i64()} Hz", d.comp_sc_hpf_hz, 0.0, 300.0, 5.0, half_sl_w, c_on) { nv => Msg.SetCompScHpf { v: nv } }
+                }
+                v.row("cmp_r3", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                    giga_param_slider(mut v, "sl_cknee", "Knee", db_1dp(d.comp_knee_db), d.comp_knee_db, 0.0, 12.0, 0.5, half_sl_w, c_on) { nv => Msg.SetCompKnee { v: nv } }
+                    giga_param_slider(mut v, "sl_cla", "Lookahead", "${q_1dp(d.comp_lookahead_ms)} ms", d.comp_lookahead_ms, 0.0, 5.0, 0.5, half_sl_w, c_on) { nv => Msg.SetCompLookahead { v: nv } }
+                }
+                v.row("cmp_r4", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                    giga_param_slider(mut v, "sl_catk", "Attack", "${q_1dp(d.comp_attack_ms)} ms", d.comp_attack_ms, 0.5, 100.0, 0.5, half_sl_w, c_on) { nv => Msg.SetCompAttack { v: nv } }
+                    giga_param_slider(mut v, "sl_cmix", "Parallel Mix", "${pct_int(d.comp_mix)}%", d.comp_mix, 0.0, 1.0, 0.05, half_sl_w, c_on) { nv => Msg.SetCompMix { v: nv } }
+                }
+                v.row("cmp_r5", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                    giga_param_slider(mut v, "sl_crel", "Release", "${d.comp_release_ms.to_i64()} ms", d.comp_release_ms, 10.0, 1000.0, 10.0, half_sl_w, c_on) { nv => Msg.SetCompRelease { v: nv } }
+                    ui.kit.switch(mut v, "sw_cam", "Auto-Makeup", d.comp_auto_makeup, .ToggleCompAutoMakeup, .Dark)
+                }
+            }
+
+            giga_card(mut v, "fx_de_card", d.de_esser_enabled && !d.master_bypass) { mut v =>
+                v.row("de_h", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    ui.kit.switch(mut v, "sw_de", "Split-Band De-Esser", d.de_esser_enabled, .ToggleDeEsser, .Dark)
+                    v.row("de_p", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                        sb_mini_btn(mut v, "dp0", "Gentle", .Ghost, .ApplyDeEsserPreset { idx: 0u64 })
+                        sb_mini_btn(mut v, "dp1", "Broadcast", .Ghost, .ApplyDeEsserPreset { idx: 1u64 })
+                        sb_mini_btn(mut v, "dp2", "Heavy", .Ghost, .ApplyDeEsserPreset { idx: 2u64 })
+                    }
+                }
+                draw_deesser_curve_canvas(d, m, half_cv_w, mut v)
+                let de_on = d.de_esser_enabled && !d.master_bypass
+                v.row("de_modes", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    ui.kit.switch(mut v, "sw_dsplit", "Split-Band Dynamic EQ", d.de_esser_split_band, .ToggleDeEsserSplit, .Dark)
+                    sb_mini_btn(mut v, "de_lst", if d.de_esser_listen { "Listening Sibilance!" } else { "Listen Sibilance" }, if d.de_esser_listen { .Danger } else { .Card }, .ToggleDeEsserListen)
+                }
+                giga_param_slider(mut v, "sl_dfr", "Center Frequency", freq_short(d.de_esser_freq_hz), d.de_esser_freq_hz, 3200.0, 11500.0, 100.0, half_cv_w - 6.0, de_on) { nv => Msg.SetDeEsserFreq { v: nv } }
+                giga_param_slider(mut v, "sl_dth", "Threshold", db_1dp(d.de_esser_thresh_db), d.de_esser_thresh_db, -50.0, 0.0, 1.0, half_cv_w - 6.0, de_on) { nv => Msg.SetDeEsserThresh { v: nv } }
+                giga_param_slider(mut v, "sl_drng", "Max Attenuation Range", db_1dp(-d.de_esser_range_db), d.de_esser_range_db, 1.0, 20.0, 0.5, half_cv_w - 6.0, de_on) { nv => Msg.SetDeEsserRange { v: nv } }
+                giga_param_slider(mut v, "sl_dq", "Bandwidth (Q)", q_1dp(d.de_esser_bandwidth_q), d.de_esser_bandwidth_q, 0.5, 6.0, 0.1, half_cv_w - 6.0, de_on) { nv => Msg.SetDeEsserQ { v: nv } }
+            }
+        }
+
+        // Row 2: Neural Voice Denoiser (DeepFilterNet 3) | Noise Gate | Gain + Clipguard Limiter
         v.row("fx_row_1", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-            giga_card(mut v, "fx_gain_card", d.gain_enabled && !d.master_bypass) { mut v =>
-                ui.kit.switch(mut v, "sw_gain", "Input Gain & Pan", d.gain_enabled, .ToggleGain, .Dark)
-                giga_param_slider(mut v, "sl_gain", "Input Trim", db_1dp(d.gain_db), d.gain_db, -24.0, 24.0, 0.5, mod_sl_w, d.gain_enabled && !d.master_bypass) { nv => Msg.SetGainDb { v: nv } }
+            giga_card(mut v, "fx_ns_card", d.noise_supp_enabled && !d.master_bypass) { mut v =>
+                v.row("ns_h", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    ui.kit.switch(mut v, "sw_ns", "Neural Voice Denoiser", d.noise_supp_enabled, .ToggleNoiseSupp, .Dark)
+                    giga_badge(mut v, "ns_df3", "DeepFilterNet 3", d.noise_supp_enabled && !d.master_bypass)
+                }
+                v.row("ns_pre", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    sb_mini_btn(mut v, "nsp_50", "Light 50%", .Ghost, .SetNoiseStrength { v: 0.50 })
+                    sb_mini_btn(mut v, "nsp_85", "Studio 85%", .Ghost, .SetNoiseStrength { v: 0.85 })
+                    sb_mini_btn(mut v, "nsp_100", "Max 100%", .Ghost, .SetNoiseStrength { v: 1.0 })
+                }
+                giga_param_slider(mut v, "sl_nss", "Neural Suppression Strength", "${pct_int(d.noise_strength)}%", d.noise_strength, 0.0, 1.0, 0.05, mod_sl_w, d.noise_supp_enabled && !d.master_bypass) { nv => Msg.SetNoiseStrength { v: nv } }
+                giga_param_slider(mut v, "sl_hpf", "High-Pass Rumble Filter", "${d.high_pass_hz.to_i64()} Hz", d.high_pass_hz, 20.0, 250.0, 5.0, mod_sl_w, d.noise_supp_enabled && !d.master_bypass) { nv => Msg.SetHighPassHz { v: nv } }
+            }
+            giga_card(mut v, "fx_gate_card", d.gate_enabled && !d.master_bypass) { mut v =>
+                let g_on = d.gate_enabled && !d.master_bypass
+                ui.kit.switch(mut v, "sw_gate", "Hysteresis Noise Gate", d.gate_enabled, .ToggleGate, .Dark)
+                giga_param_slider(mut v, "sl_gth", "Gate Threshold", db_1dp(d.gate_threshold_db), d.gate_threshold_db, -80.0, 0.0, 1.0, mod_sl_w, g_on) { nv => Msg.SetGateThresh { v: nv } }
+                giga_param_slider(mut v, "sl_gatk", "Attack", "${q_1dp(d.gate_attack_ms)} ms", d.gate_attack_ms, 0.5, 50.0, 0.5, mod_sl_w, g_on) { nv => Msg.SetGateAttack { v: nv } }
+                giga_param_slider(mut v, "sl_ghld", "Hold", "${d.gate_hold_ms.to_i64()} ms", d.gate_hold_ms, 0.0, 500.0, 10.0, mod_sl_w, g_on) { nv => Msg.SetGateHold { v: nv } }
+                giga_param_slider(mut v, "sl_grel", "Gate Release", "${d.gate_release_ms.to_i64()} ms", d.gate_release_ms, 10.0, 800.0, 10.0, mod_sl_w, g_on) { nv => Msg.SetGateRelease { v: nv } }
+                giga_param_slider(mut v, "sl_grng", "Gate Floor", db_1dp(d.gate_range_db), d.gate_range_db, -80.0, 0.0, 1.0, mod_sl_w, g_on) { nv => Msg.SetGateRange { v: nv } }
+            }
+            giga_card(mut v, "fx_gain_card", (d.gain_enabled || d.limiter_enabled) && !d.master_bypass) { mut v =>
+                ui.kit.switch(mut v, "sw_lim", "Clipguard Limiter", d.limiter_enabled, .ToggleLimiter, .Dark)
+                giga_param_slider(mut v, "sl_lceil", "Limiter Ceiling", db_1dp(d.limiter_ceiling_db), d.limiter_ceiling_db, -12.0, -0.1, 0.1, mod_sl_w, d.limiter_enabled && !d.master_bypass) { nv => Msg.SetLimiterCeiling { v: nv } }
+                giga_param_slider(mut v, "sl_lrel", "Limiter Release", "${d.limiter_release_ms.to_i64()} ms", d.limiter_release_ms, 15.0, 500.0, 5.0, mod_sl_w, d.limiter_enabled && !d.master_bypass) { nv => Msg.SetLimiterRelease { v: nv } }
+                ui.kit.switch(mut v, "sw_gain", "Input Trim & Pan", d.gain_enabled, .ToggleGain, .Dark)
+                giga_param_slider(mut v, "sl_gain", "Pre-Gain", db_1dp(d.gain_db), d.gain_db, -24.0, 24.0, 0.5, mod_sl_w, d.gain_enabled && !d.master_bypass) { nv => Msg.SetGainDb { v: nv } }
                 giga_param_slider(mut v, "sl_pan", "Stereo Pan", "${pct_int(d.pan)}%", d.pan, -1.0, 1.0, 0.05, mod_sl_w, d.gain_enabled && !d.master_bypass) { nv => Msg.SetPan { v: nv } }
                 ui.kit.switch(mut v, "sw_mono", "Mono Downmix", d.mono_downmix, .ToggleMono, .Dark)
             }
-            giga_card(mut v, "fx_ns_card", d.noise_supp_enabled && !d.master_bypass) { mut v =>
-                ui.kit.switch(mut v, "sw_ns", "DeepFilterNet 3 Denoise", d.noise_supp_enabled, .ToggleNoiseSupp, .Dark)
-                giga_param_slider(mut v, "sl_hpf", "High-Pass Cutoff", "${d.high_pass_hz.to_i64()} Hz", d.high_pass_hz, 20.0, 250.0, 5.0, mod_sl_w, d.noise_supp_enabled && !d.master_bypass) { nv => Msg.SetHighPassHz { v: nv } }
-                giga_param_slider(mut v, "sl_nss", "Neural Strength", "${pct_int(d.noise_strength)}%", d.noise_strength, 0.0, 1.0, 0.05, mod_sl_w, d.noise_supp_enabled && !d.master_bypass) { nv => Msg.SetNoiseStrength { v: nv } }
-            }
-            giga_card(mut v, "fx_gate_card", d.gate_enabled && !d.master_bypass) { mut v =>
-                ui.kit.switch(mut v, "sw_gate", "Hysteresis Noise Gate", d.gate_enabled, .ToggleGate, .Dark)
-                giga_param_slider(mut v, "sl_gth", "Open Threshold", db_1dp(d.gate_threshold_db), d.gate_threshold_db, -80.0, 0.0, 1.0, mod_sl_w, d.gate_enabled && !d.master_bypass) { nv => Msg.SetGateThresh { v: nv } }
-                giga_param_slider(mut v, "sl_grng", "Attenuation Floor", db_1dp(d.gate_range_db), d.gate_range_db, -80.0, 0.0, 1.0, mod_sl_w, d.gate_enabled && !d.master_bypass) { nv => Msg.SetGateRange { v: nv } }
-            }
         }
 
-        // Row 2: Compressor | De-Esser | Clipguard Limiter
-        v.row("fx_row_3", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-            giga_card(mut v, "fx_comp_card", d.comp_enabled && !d.master_bypass) { mut v =>
-                ui.kit.switch(mut v, "sw_comp", "Broadcast Compressor", d.comp_enabled, .ToggleComp, .Dark)
-                giga_param_slider(mut v, "sl_cth", "Threshold", db_1dp(d.comp_threshold_db), d.comp_threshold_db, -60.0, 0.0, 1.0, mod_sl_w, d.comp_enabled && !d.master_bypass) { nv => Msg.SetCompThresh { v: nv } }
-                giga_param_slider(mut v, "sl_crat", "Ratio", "${q_1dp(d.comp_ratio)}:1", d.comp_ratio, 1.0, 20.0, 0.5, mod_sl_w, d.comp_enabled && !d.master_bypass) { nv => Msg.SetCompRatio { v: nv } }
-                giga_param_slider(mut v, "sl_cmk", "Makeup Gain", db_1dp(d.comp_makeup_db), d.comp_makeup_db, -6.0, 24.0, 0.5, mod_sl_w, d.comp_enabled && !d.master_bypass) { nv => Msg.SetCompMakeup { v: nv } }
-                ui.kit.switch(mut v, "sw_cam", "Auto-Makeup Gain", d.comp_auto_makeup, .ToggleCompAutoMakeup, .Dark)
-            }
-            giga_card(mut v, "fx_de_card", d.de_esser_enabled && !d.master_bypass) { mut v =>
-                ui.kit.switch(mut v, "sw_de", "Split-Band De-Esser", d.de_esser_enabled, .ToggleDeEsser, .Dark)
-                giga_param_slider(mut v, "sl_dth", "Sibilance Threshold", db_1dp(d.de_esser_thresh_db), d.de_esser_thresh_db, -50.0, 0.0, 1.0, mod_sl_w, d.de_esser_enabled && !d.master_bypass) { nv => Msg.SetDeEsserThresh { v: nv } }
-                giga_param_slider(mut v, "sl_drng", "Max Reduction", db_1dp(-d.de_esser_range_db), d.de_esser_range_db, 1.0, 20.0, 0.5, mod_sl_w, d.de_esser_enabled && !d.master_bypass) { nv => Msg.SetDeEsserRange { v: nv } }
-                ui.kit.switch(mut v, "sw_dsplit", "Split-Band Dynamic EQ", d.de_esser_split_band, .ToggleDeEsserSplit, .Dark)
-            }
-            giga_card(mut v, "fx_lim_card", d.limiter_enabled && !d.master_bypass) { mut v =>
-                ui.kit.switch(mut v, "sw_lim", "Clipguard Limiter", d.limiter_enabled, .ToggleLimiter, .Dark)
-                giga_param_slider(mut v, "sl_lceil", "True-Peak Ceiling", db_1dp(d.limiter_ceiling_db), d.limiter_ceiling_db, -12.0, -0.1, 0.1, mod_sl_w, d.limiter_enabled && !d.master_bypass) { nv => Msg.SetLimiterCeiling { v: nv } }
-            }
-        }
-        v.end_memo(move mg_fx)
-        }
+        // Row 3: Full Native VST3 Plugin Rack (Slots 1..4)
+        draw_vst3_rack_card(s, ch, mut v)
     }
 }
 
@@ -2834,7 +3874,7 @@ priv fn flow_col_layout(n: u64, card_h: f32, top_y: f32, usable_h: f32) -> (f32,
     (start, sp)
 }
 
-priv fn flow_shorten(s: str, max_bytes: u64) -> str {
+pub fn flow_shorten(s: str, max_bytes: u64) -> str {
     if s.len() <= max_bytes { return s.clone() }
     let cut = s.floor_char_boundary(if max_bytes > 3u64 { max_bytes - 3u64 } else { max_bytes })
     "${s[0u64..cut]}..."
@@ -2863,7 +3903,7 @@ priv fn flow_card_btn(
     level: f32,
     title_st: ui.StyleId,
     sub_st: ui.StyleId,
-    msg: Msg,
+    move msg: Msg,
 ) {
     let bg = if selected { col_elevated() } else { col_card() }
     let bd = if selected { accent } else { col_border_subtle() }
@@ -2883,7 +3923,7 @@ priv fn flow_card_btn(
     })
 
     v.stack(key, ui.Box { w: .Fixed { pt: col_w }, h: .Fixed { pt: card_h } }) { mut v =>
-        v.button_box("act", "", .Fill, .Fill, card_st, msg)
+        v.button_box("act", "", .Fill, .Fill, card_st, move msg)
         v.row("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: 6.0, right: 10.0, bottom: 6.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
             v.decorative()
             v.row("l", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
@@ -3356,7 +4396,7 @@ priv fn draw_flow_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h: f
                         }
                     }
 
-                    // Column 3: Virtual Mics & Speakers
+                    // Column 3: Virtual Mics & Speakers (with live feeding mix LED activity!)
                     v.col("fl_col_out", ui.Box { w: .Fixed { pt: col_w }, h: .Fill, pad: ui.Insets { left: 0.0, top: out_start, right: 0.0, bottom: 0.0 }, gap: out_sp }) { mut v =>
                         for oi in 0u64..n_out {
                             let o = outputs[oi]
@@ -3364,9 +4404,25 @@ priv fn draw_flow_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h: f
                             let dimmed = sel_kind != 0u8 && oi < 32u64 && !out_traced[oi]
                             let accent = if o.is_usb { col_usb_blue() } else { ui.Color.from_rgb(0x8B5CF6u32, 1.0) }
                             let ico = if o.is_usb { "Mic" } else { "Headphones" }
+                            let out_pk: f32 = 0.0
+                            for mi in 0u64..n_mx {
+                                let mid = s.cfg.mixes[mi].id
+                                if s.cfg.mixes[mi].muted || mid < 0 || mid >= 16 { continue }
+                                let usb_k = "usb:$mid"
+                                let feeds = (s.cfg.mixes[mi].use_usb_virtual_mic && o.key == usb_k)
+                                    || (mid == s.cfg.monitor_mix_id && !s.cfg.monitor_muted && o.key == s.cfg.monitor_device_id)
+                                if !feeds {
+                                    for di in 0u64..s.cfg.mixes[mi].output_device_ids.len() {
+                                        if s.cfg.mixes[mi].output_device_ids[di] == o.key { feeds = true; break }
+                                    }
+                                }
+                                if feeds && mix_peaks[mid.to_u64()] > out_pk {
+                                    out_pk = mix_peaks[mid.to_u64()]
+                                }
+                            }
                             flow_card_btn(
                                 mut v, "fl_out_$oi", col_w, out_h, o.title, o.subtitle,
-                                accent, selected, dimmed, ico, if o.is_usb { 7 } else { 10 }, 0.0,
+                                accent, selected, dimmed, ico, if o.is_usb { 7 } else { 10 }, out_pk,
                                 card_t_st, if o.is_usb { card_s_blue_st } else { card_s_st }, .FlowSelectOutput { idx: oi },
                             )
                         }
@@ -3583,6 +4639,7 @@ priv fn draw_pad_mini_flow(
 
 /// Reusable modular Pad Adjustments form (used in both the Grid Popout Drawer and Full Pad Flow Studio!).
 priv fn draw_pad_adjustments_body(
+    s: AppState,
     mut v: ui.View<Msg>,
     pad: giga_model.SoundPadModel,
     sl_w: f32,
@@ -3596,27 +4653,52 @@ priv fn draw_pad_adjustments_body(
     let st_ghost = giga_btn_style(mut v, .Ghost)
     let pid = pad.id
     let has_f = !pad.file_path.is_empty()
+    let pst = find_pad_state(s.pad_states, pid)
 
-    // 1. Audio File Picker
+    // 0. Pad Name, Emoji & Artwork
+    v.col("rig_s0", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+        v.text("rig_s0_l", "PAD IDENTITY & ARTWORK", sec_st)
+        v.row("rig_nm_r", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            ui.kit.field(mut v, "rig_nm_tf", "Pad Name", s.tf_pad_name, .Dark) { move chg => Msg.EditTextField { field_id: 3u8, change: move chg } }
+            v.button_styled("rig_nm_ok", "Rename", st_teal, .CommitPadName { id: pid })
+        }
+        v.row("rig_em_r", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            ui.kit.field(mut v, "rig_em_tf", "Emoji / Tag", s.tf_pad_emoji, .Dark) { move chg => Msg.EditTextField { field_id: 4u8, change: move chg } }
+            v.button_styled("rig_em_ok", "Set", st_card, .CommitPadEmoji { id: pid })
+            v.button_styled("rig_img", if pad.image_path.is_empty() { "Cover Art..." } else { "Change Art..." }, st_ghost, .BrowsePadImage { id: pid })
+            if !pad.image_path.is_empty() {
+                v.button_styled("rig_img_c", "Clear", st_ghost, .ClearPadImage { id: pid })
+            }
+        }
+    }
+
+    // 1. Audio File Picker + Real Waveform Trim/Fade Canvas
     v.col("rig_s1", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-        v.text("rig_s1_l", "1. AUDIO SOURCE (.WAV / .MP3 / .OGG / .FLAC)", sec_st)
+        v.text("rig_s1_l", "1. AUDIO SOURCE (.WAV / .MP3 / .OGG / .FLAC / .M4A)", sec_st)
         v.text("rig_fp", if has_f { flow_shorten(pad.file_path, 46u64) } else { "No file linked yet — click Browse below" }, if has_f { muted_st } else { amb_st })
+        if has_f {
+            let wf_for_pad: Option<giga_model.PadWaveformInfo> = if s.pad_waveform is .Some(wf) && wf.pad_id == pid { .Some(wf.clone()) } else { .None }
+            draw_pad_waveform_canvas(pad, wf_for_pad, pst, sl_w, mut v)
+        }
         v.row("rig_fbtns", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
             v.button_styled("rig_browse", if has_f { "Change Audio..." } else { "Browse Audio..." }, st_teal, .BrowsePadAudio { id: pid })
+            v.button_styled("rig_dup", "Duplicate", st_card, .DuplicatePad { id: pid })
             if has_f {
                 v.button_styled("rig_clr_f", "Clear", st_ghost, .ClearPadAudio { id: pid })
             }
         }
     }
 
-    // 2. Bank & Pad Color Swatches
+    // 2. Category Bank & Pad Color Swatches
     v.col("rig_s2", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
-        v.text("rig_s2_l", "2. BANK & COLOR", sec_st)
+        v.text("rig_s2_l", "2. CATEGORY & COLOR", sec_st)
+        let cats = all_sb_categories(s.cfg)
         v.row("rig_bks", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-            for bi in 0u64..4u64 {
-                let bn = sb_bank_name(bi)
+            let max_c = if cats.len() > 6u64 { 6u64 } else { cats.len() }
+            for bi in 0u64..max_c {
+                let bn = cats[bi]
                 let active_bk = std.text.eq_ignore_ascii_case(pad.bank, bn)
-                v.button_styled("rig_bk_$bi", bn, if active_bk { st_teal } else { st_card }, .SetPadBank { id: pid, idx: bi })
+                v.button_styled("rig_bk_$bi", bn, if active_bk { st_teal } else { st_card }, .SetPadBankName { id: pid, bank: bn.clone() })
             }
         }
         v.row("rig_swatches", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
@@ -3635,9 +4717,9 @@ priv fn draw_pad_adjustments_body(
         }
     }
 
-    // 3. Playback Mode, Gain, Fades (& Trim in Full Studio!)
+    // 3. Playback Mode, Gain, Fades & Trim
     v.col("rig_s3", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
-        v.text("rig_s3_l", "3. PLAYBACK, GAIN & FADES", sec_st)
+        v.text("rig_s3_l", "3. PLAYBACK, GAIN, FADES & TRIM", sec_st)
         v.row("rig_modes", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
             for mi in 0i32..4i32 {
                 v.button_styled("rig_md_$mi", giga_model.play_mode_label(mi), if pad.play_mode == mi { st_teal } else { st_card }, .SetPadMode { id: pid, mode: mi })
@@ -3647,29 +4729,16 @@ priv fn draw_pad_adjustments_body(
         giga_param_slider(mut v, "rig_fi", "Fade In", sec_1dp(pad.fade_in_sec), pad.fade_in_sec, 0.0, 3.0, 0.1, sl_w, true) { nv => Msg.SetPadFadeIn { id: pid, sec: nv } }
         giga_param_slider(mut v, "rig_fo", "Fade Out", sec_1dp(pad.fade_out_sec), pad.fade_out_sec, 0.0, 3.0, 0.1, sl_w, true) { nv => Msg.SetPadFadeOut { id: pid, sec: nv } }
         if include_trim {
-            giga_param_slider(mut v, "rig_ts", "Trim Start", sec_1dp(pad.trim_start_sec), pad.trim_start_sec, 0.0, 30.0, 0.1, sl_w, true) { nv => Msg.SetPadTrimStart { id: pid, sec: nv } }
-            giga_param_slider(mut v, "rig_te", "Trim End (0 = full)", sec_1dp(pad.trim_end_sec), pad.trim_end_sec, 0.0, 60.0, 0.2, sl_w, true) { nv => Msg.SetPadTrimEnd { id: pid, sec: nv } }
+            let max_t: f32 = if s.pad_waveform is .Some(wf) && wf.pad_id == pid && wf.duration_sec > 1.0 { wf.duration_sec } else { 60.0 }
+            giga_param_slider(mut v, "rig_ts", "Trim Start", sec_1dp(pad.trim_start_sec), pad.trim_start_sec, 0.0, max_t, 0.1, sl_w, true) { nv => Msg.SetPadTrimStart { id: pid, sec: nv } }
+            giga_param_slider(mut v, "rig_te", "Trim End (0 = full)", sec_1dp(pad.trim_end_sec), pad.trim_end_sec, 0.0, max_t, 0.1, sl_w, true) { nv => Msg.SetPadTrimEnd { id: pid, sec: nv } }
         }
     }
 
-    // 4. Global Hotkey Binding
+    // 4. Free-Form Global Hotkey Recorder
     v.col("rig_s4", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-        v.text("rig_s4_l", "4. GLOBAL HOTKEY (CTRL+SHIFT+1..4 / F13..F16)", sec_st)
-        let hk_short: [str; 5] = ["None", "C+S+1", "C+S+2", "C+S+3", "C+S+4"]
-        v.row("rig_hk1", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-            for hi in 0u64..5u64 {
-                let hk = sb_hotkey_preset(hi)
-                let cur = std.text.eq_ignore_ascii_case(pad.hotkey, hk)
-                v.button_styled("rig_hk_$hi", hk_short[hi], if cur { st_teal } else { st_ghost }, .SetPadHotkeyPreset { id: pid, idx: hi })
-            }
-        }
-        v.row("rig_hk2", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-            for hi in 5u64..9u64 {
-                let hk = sb_hotkey_preset(hi)
-                let cur = std.text.eq_ignore_ascii_case(pad.hotkey, hk)
-                v.button_styled("rig_hk_$hi", hk, if cur { st_teal } else { st_ghost }, .SetPadHotkeyPreset { id: pid, idx: hi })
-            }
-        }
+        v.text("rig_s4_l", "4. GLOBAL HOTKEY", sec_st)
+        draw_hotkey_recorder(s, mut v, "rig_hk_rec", 3u8, pid, pad.hotkey)
     }
 
     // 5. Trigger & Sync
@@ -4099,7 +5168,7 @@ pub fn draw_pad_popout_window(s: AppState, mut v: ui.View<Msg>) {
                     // Full Modular Adjustments Card (O(1) stamp: 0 slider/button rebuilds on meter polls!)
                     if v.begin_memo("m_pop_adj", adj_stamp) is .Some(mg_adj) {
                         giga_card(mut v, "pop_adj_card", false) { mut v =>
-                            draw_pad_adjustments_body(mut v, pad, inner_w - 28.0, true)
+                            draw_pad_adjustments_body(s, mut v, pad, inner_w - 28.0, true)
                         }
                         v.end_memo(move mg_adj)
                     }
@@ -4111,7 +5180,7 @@ pub fn draw_pad_popout_window(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn sb_mini_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone, msg: Msg) {
+pub fn sb_mini_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone, move msg: Msg) {
     let base = match tone {
         GigaBtnTone.Teal => ui.Style.plain()
             .with_bg(col_teal())
@@ -4152,7 +5221,7 @@ priv fn sb_mini_btn(mut v: ui.View<Msg>, key: str, label: str, tone: GigaBtnTone
         }),
         ..base
     })
-    v.button_styled(key, label, st, msg)
+    v.button_styled(key, label, st, move msg)
 }
 
 /// Scalable Modular Soundboard View:
@@ -4184,7 +5253,7 @@ priv fn draw_soundboard_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avai
 
     let visible_pads: Vec<u64> = []
     for pi in 0u64..s.cfg.sound_pads.len() {
-        if sb_pad_matches_filter(s.cfg.sound_pads[pi], s.sb_bank_filter) {
+        if sb_pad_matches_cat_filter(s.cfg, s.cfg.sound_pads[pi], s.sb_bank_filter, s.tf_sb_search.value) {
             visible_pads.push(pi)
         }
     }
@@ -4219,22 +5288,32 @@ priv fn draw_soundboard_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avai
             v.end_memo(move mg_sh)
         }
 
-        // --- 2. Category Bank Filter Pills (Memoized!) ---
-        if v.begin_memo("m_sb_bks", sb_base_stamp) is .Some(mg_sbk) {
-            v.row("sb_banks", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
-                v.row("sb_bk_l", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                    let filter_labels: [str; 5] = ["All", "Main", "Memes", "Alerts", "SFX"]
-                    for bi in 0u64..5u64 {
-                        let cnt: u64 = 0u64
-                        for pi in 0u64..s.cfg.sound_pads.len() {
-                            if sb_pad_matches_filter(s.cfg.sound_pads[pi], bi) { cnt += 1u64 }
-                        }
-                        giga_btn(mut v, "sb_bk_$bi", "${filter_labels[bi]} ($cnt)", if s.sb_bank_filter == bi { .Teal } else { .Card }, .SetPadBankFilter { idx: bi })
+        // --- 2. Search + Dynamic Category Bank Filter Pills + Add Category ---
+        v.row("sb_banks", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+            v.row("sb_bk_l", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                let cats = all_sb_categories(s.cfg)
+                giga_btn(mut v, "sb_bk_0", "All (${s.cfg.sound_pads.len()})", if s.sb_bank_filter == 0u64 { .Teal } else { .Card }, .SetPadBankFilter { idx: 0u64 })
+                for ci in 0u64..cats.len() {
+                    let bidx = ci + 1u64
+                    let cnt: u64 = 0u64
+                    for pi in 0u64..s.cfg.sound_pads.len() {
+                        if std.text.eq_ignore_ascii_case(s.cfg.sound_pads[pi].bank, cats[ci]) { cnt += 1u64 }
+                    }
+                    giga_btn(mut v, "sb_bk_$bidx", "${cats[ci]} ($cnt)", if s.sb_bank_filter == bidx { .Teal } else { .Card }, .SetPadBankFilter { idx: bidx })
+                    if ci >= 4u64 && s.sb_bank_filter == bidx {
+                        sb_mini_btn(mut v, "sb_bk_del_$bidx", "x", .Danger, .DeleteSbCategory { name: cats[ci].clone() })
                     }
                 }
-                v.text("sb_cnt", "Bus Vol ${pct_int(sb_ch_vol)}% • ${if sb_ch_muted { "MUTED" } else { "LIVE" }}", muted_st)
             }
-            v.end_memo(move mg_sbk)
+            v.row("sb_bk_r", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                v.col("sb_srch_w", ui.Box { w: .Fixed { pt: 160.0 } }) { mut v =>
+                    ui.kit.field(mut v, "sb_srch", "Search pads...", s.tf_sb_search, .Dark) { move chg => Msg.EditTextField { field_id: 5u8, change: move chg } }
+                }
+                v.col("sb_ncat_w", ui.Box { w: .Fixed { pt: 120.0 } }) { mut v =>
+                    ui.kit.field(mut v, "sb_ncat", "New category...", s.tf_sb_new_cat, .Dark) { move chg => Msg.EditTextField { field_id: 6u8, change: move chg } }
+                }
+                sb_mini_btn(mut v, "sb_add_cat", "+ Cat", .Card, .AddSbCategory)
+            }
         }
 
         // --- 3. Clean Unobstructed Compact Pad Grid (Per-pad MemoLayout -> idle pads cost ~0ns!) ---
@@ -4315,84 +5394,25 @@ priv fn draw_soundboard_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avai
                     hover_color: .Some(col_teal()),
                 })
                 v.button_box("sb_deck_add", "+ Add New Sound Pad", .Fill, .Fixed { pt: 40.0 }, add_pad_st, .CreatePad)
+
+                // Soundboard Master Output Footer
+                let max_sb_v: f32 = if s.cfg.settings.allow_volume_boost { 1.5 } else { 1.0 }
+                giga_card(mut v, "sb_master_ft", false) { mut v =>
+                    v.row("sb_mf_r", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+                        v.row("sb_mf_l", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            v.text("sb_mf_t", "Soundboard Master Output", strong_st)
+                            sb_mini_btn(mut v, "sb_mf_m", if sb_ch_muted { "MUTED" } else { "LIVE" }, if sb_ch_muted { .Danger } else { .Teal }, .ToggleChannelMute { id: sb_ch_id })
+                        }
+                        giga_param_slider(mut v, "sb_mf_sl", "Master Bus", "${pct_int(sb_ch_vol)}%", sb_ch_vol, 0.0, max_sb_v, 0.02, 260.0, !sb_ch_muted) { nv => Msg.SetChannelVol { id: sb_ch_id, vol: nv } }
+                    }
+                }
             }
         }
     }
 }
 
 priv fn draw_settings_tab(s: AppState, mut v: ui.View<Msg>, avail_w: f32) {
-    let title_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(25.0, ui.FACE_BOLD)))
-    let strong_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(13.5, ui.FACE_SEMIBOLD)))
-    let kpi_st = v.style(ui.Style.plain().with_color(col_teal()).with_font(ui.Font.sized(21.0, ui.FACE_BOLD)))
-    let muted_st = v.style(ui.Style.plain().with_color(col_text_secondary()).with_font(ui.Font.sized(12.0, ui.FACE_REGULAR)))
-    let outer_w = giga_core.clamp_f32(avail_w, 860.0, 1140.0)
-    let sr_khz = s.cfg.settings.sample_rate / 1000
-
-    v.col("set_wrap", ui.Box { w: .Fixed { pt: outer_w }, gap: 12.0 }) { mut v =>
-        v.row("set_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
-            v.col("set_hl", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
-                v.text("set_t", "Settings", title_st)
-                v.text("set_sub", "Configure audio engine performance, virtual devices, and general preferences", muted_st)
-            }
-            v.row("set_hr", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                giga_badge(mut v, "set_health", "${sr_khz} kHz • ${s.telemetry.audio_latency_ms} ms • ${s.telemetry.xrun_count} XRuns", true)
-                giga_btn(mut v, "set_save", if s.dirty { "Save *" } else { "Saved" }, if s.dirty { .Teal } else { .Card }, .SaveAndReload)
-            }
-        }
-
-        v.row("kpi_row", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-            giga_card(mut v, "kpi_cpu", false) { mut v =>
-                v.text("k1_l", "ENGINE DSP LOAD", muted_st)
-                v.text("k1_v", "${s.telemetry.cpu_load_percent}%", kpi_st)
-            }
-            giga_card(mut v, "kpi_lat", false) { mut v =>
-                v.text("k2_l", "AUDIO LATENCY", muted_st)
-                v.text("k2_v", "${s.telemetry.audio_latency_ms} ms", kpi_st)
-            }
-            giga_card(mut v, "kpi_xrun", false) { mut v =>
-                v.text("k3_l", "BUFFER XRUNS", muted_st)
-                v.text("k3_v", "${s.telemetry.xrun_count}", kpi_st)
-            }
-            giga_card(mut v, "kpi_ram", false) { mut v =>
-                v.text("k4_l", "DAEMON MEMORY", muted_st)
-                v.text("k4_v", "${s.stats.memory_mb.to_i64()} MB", kpi_st)
-            }
-        }
-
-        if v.begin_memo("m_set_cols", stamp_mix(s.ui_rev, outer_w.to_u64())) is .Some(mg_sc) {
-            v.row("set_cols", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-                giga_card(mut v, "set_engine_card", false) { mut v =>
-                    v.text("set_eng_h", "Audio Engine Format", strong_st)
-                    v.row("set_sr_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-                        v.text("sr_l", "Sample Rate:", muted_st)
-                        let cur_sr = s.cfg.settings.sample_rate
-                        giga_btn(mut v, "sr_44", "44.1 kHz", if cur_sr == 44100 { .Teal } else { .Card }, .SetSampleRate { sr: 44100 })
-                        giga_btn(mut v, "sr_48", "48 kHz", if cur_sr == 48000 { .Teal } else { .Card }, .SetSampleRate { sr: 48000 })
-                        giga_btn(mut v, "sr_96", "96 kHz", if cur_sr == 96000 { .Teal } else { .Card }, .SetSampleRate { sr: 96000 })
-                    }
-                    v.row("set_bf_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-                        v.text("bf_l", "Buffer Frames:", muted_st)
-                        let cur_bf = s.cfg.settings.buffer_frames
-                        giga_btn(mut v, "bf_256", "256 (~5ms)", if cur_bf == 256 { .Teal } else { .Card }, .SetBufferFrames { bf: 256 })
-                        giga_btn(mut v, "bf_480", "480 (10ms)", if cur_bf == 480 { .Teal } else { .Card }, .SetBufferFrames { bf: 480 })
-                        giga_btn(mut v, "bf_960", "960 (20ms)", if cur_bf == 960 { .Teal } else { .Card }, .SetBufferFrames { bf: 960 })
-                    }
-                    v.text("cfg_path_lbl", "Config: ${s.config_path}", muted_st)
-                }
-
-                giga_card(mut v, "set_gen_card", false) { mut v =>
-                    v.text("set_gen_h", "Smart Switch & General Preferences", strong_st)
-                    ui.kit.switch(mut v, "sw_ss", "Smart Switch Automatic Failover", s.cfg.settings.smart_switch_enabled, .ToggleSmartSwitch, .Dark)
-                    ui.kit.switch(mut v, "sw_boost", "Allow +6 dB Volume Boost (up to 150%)", s.cfg.settings.allow_volume_boost, .ToggleAllowBoost, .Dark)
-                    ui.kit.switch(mut v, "sw_min", "Start Minimized to System Tray", s.cfg.settings.start_minimized, .ToggleStartMinimized, .Dark)
-                    ui.kit.switch(mut v, "sw_boot", "Launch Giga on Windows Startup", s.cfg.settings.launch_on_startup, .ToggleLaunchStartup, .Dark)
-                    ui.kit.switch(mut v, "sw_side", "Auto-Mute Hardware Microphone Sidetone", s.cfg.settings.auto_mute_hardware_sidetone, .ToggleAutoSidetone, .Dark)
-                    ui.kit.switch(mut v, "sw_rest", "Restore Windows App Audio Routing on Exit", s.cfg.settings.restore_app_routing_on_exit, .ToggleRestoreRoutes, .Dark)
-                }
-            }
-            v.end_memo(move mg_sc)
-        }
-    }
+    draw_settings_5tab(s, mut v, avail_w)
 }
 
 /// Top-level draw: 100% original Giga UI inside a crisp crimson outer window border ONLY!
@@ -4654,7 +5674,8 @@ pub fn apply_live_bin_bytes(mut s: AppState, raw: [u8]) -> bool {
         let n_ch = raw[44].to_u64()
         let n_mx = raw[45].to_u64()
         let n_pd = raw[46].to_u64()
-        let need = 48u64 + n_ch * 24u64 + n_mx * 12u64 + n_pd * 8u64
+        let ch_stride: u64 = if raw[47] >= 32u8 { raw[47].to_u64() } else { 24u64 }
+        let need = 48u64 + n_ch * ch_stride + n_mx * 12u64 + n_pd * 8u64
         if need > n { return false }
 
         let off: u64 = 48u64
@@ -4662,21 +5683,28 @@ pub fn apply_live_bin_bytes(mut s: AppState, raw: [u8]) -> bool {
             let cid = std.bytes.load_i32_le(raw, off)
             let pl = rd_f32_le(raw, off + 4u64)
             let pr = rd_f32_le(raw, off + 8u64)
+            let comp_in: f32 = if ch_stride >= 32u64 { rd_f32_le(raw, off + 24u64) } else { -90.0 }
+            let ch_fl: u8 = if ch_stride >= 32u64 { raw[off + 28u64] } else { 1u8 }
+            let app_cnt: i32 = if ch_stride >= 32u64 { raw[off + 29u64].to_i32() } else { 0 }
             let cm = giga_model.ChannelMeterInfo {
                 channel_id: cid,
                 post_peak_l: pl,
                 post_peak_r: pr,
                 comp_gain_red_db: rd_f32_le(raw, off + 12u64),
+                comp_input_db: comp_in,
                 de_esser_gain_red_db: rd_f32_le(raw, off + 16u64),
                 limiter_gain_red_db: rd_f32_le(raw, off + 20u64),
+                gate_open: (ch_fl & 1u8) != 0u8,
+                is_clipping: (ch_fl & 2u8) != 0u8,
+                active_app_count: app_cnt,
             }
-            off += 24u64
+            off += ch_stride
             let pk = if pl > pr { pl } else { pr }
             if pk > 0.003 { any_audio = true }
             if ci < s.ch_meters.len() {
                 let old = s.ch_meters[ci]
                 let old_pk = if old.post_peak_l > old.post_peak_r { old.post_peak_l } else { old.post_peak_r }
-                if old.channel_id != cid || quant_peak(old_pk) != quant_peak(pk) { p_flags = p_flags | POLL_VU }
+                if old.channel_id != cid || quant_peak(old_pk) != quant_peak(pk) || old.is_clipping != cm.is_clipping { p_flags = p_flags | POLL_VU }
                 s.ch_meters[ci] = cm
             } else {
                 s.ch_meters.push(cm)
@@ -4953,13 +5981,13 @@ pub fn apply_live_snapshot_bytes(mut s: AppState, raw: [u8]) -> bool {
 }
 
 priv fn poll_live_state(mut s: AppState, include_devices: bool) -> u8 needs { giga_bridge.NativeWin } {
-    if s.ipc_rx_buf.len() < 16384 {
-        s.ipc_rx_buf = Vec.filled<u8>(16384, 0u8)
+    if s.ipc_rx_buf.len() < 65536 {
+        s.ipc_rx_buf = Vec.filled<u8>(65536, 0u8)
     }
     s.live_poll_flags = 0u8
     let need_full = include_devices || (s.ui_visible && s.poll_count % 120u64 == 0u64)
     let want_meters = s.ui_visible && s.tab != .Settings
-    // 1-byte binary fast-path: "B" (live_bin ~280B) or "S" (status_bin 48B, 0 meter mutex locks -> lets unused virtual mixes sleep!)
+    // 1-byte binary fast-path: "B" (live_bin ~336B) or "S" (status_bin 48B, 0 meter mutex locks -> lets unused virtual mixes sleep!)
     let req_s = if need_full {
         "{\"op\":\"live_snapshot_full\"}"
     } else if want_meters {
@@ -4981,8 +6009,59 @@ priv fn poll_live_state(mut s: AppState, include_devices: bool) -> u8 needs { gi
         if s.daemon_online { s.live_poll_flags = POLL_UI }
         s.daemon_online = false
     }
+
+    // Live 64-band RTA spectrum poll when EQ Rack is open
+    if s.daemon_online && s.ui_visible && s.tab == .FxRack {
+        if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "spectrum", id_a: s.selected_channel_id, id_b: 64 }, mut s.ipc_rx_buf, 40) is .Some(rep) {
+            if !rep.spectrum.is_empty() {
+                s.rta_bins = rep.spectrum
+                s.live_poll_flags = s.live_poll_flags | POLL_UI
+            }
+        }
+    }
+
+    // Refresh monitor health & failed hotkeys on full poll
+    if s.daemon_online && need_full {
+        if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "monitor_status" }, mut s.ipc_rx_buf, 60) is .Some(rep) {
+            let mon_ok = rep.code != 0
+            let pol_ok = rep.message != "0"
+            if mon_ok != s.monitor_ok || pol_ok != s.policy_ok {
+                s.monitor_ok = mon_ok
+                s.policy_ok = pol_ok
+                s.live_poll_flags = s.live_poll_flags | POLL_UI
+            }
+        }
+        if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "failed_hotkeys" }, mut s.ipc_rx_buf, 60) is .Some(rep) {
+            let dec: Option<Vec<i32>> = try std.json.decode<Vec<i32>>(rep.message)
+            if dec is .Some(ids) { s.failed_hotkey_ids = ids }
+        }
+    }
+
     s.poll_count += 1
     s.live_poll_flags
+}
+
+priv fn fetch_pad_waveform(mut s: AppState, pad_id: i32) needs { giga_bridge.NativeWin } {
+    if !s.daemon_online { return }
+    if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "pad_waveform", id_a: pad_id, id_b: 128 }, mut s.ipc_rx_buf, 120) is .Some(rep) && rep.ok {
+        let dec: Option<giga_model.PadWaveformInfo> = try std.json.decode<giga_model.PadWaveformInfo>(rep.message)
+        if dec is .Some(wf) {
+            s.pad_waveform = .Some(wf)
+            s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
+        }
+    }
+}
+
+priv fn push_selected_channel_dsp_live(mut s: AppState) needs { giga_bridge.NativeWin } {
+    if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(ci) {
+        let cid = s.cfg.channels[ci].id
+        let dsp_json = std.json.encode<giga_model.DspConfigModel>(s.cfg.channels[ci].dsp)
+        let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope {
+            op: "channel_set_dsp",
+            id_a: cid,
+            text_a: dsp_json,
+        }, mut s.ipc_rx_buf, 60)
+    }
 }
 
 priv fn save_and_sync(mut s: AppState) needs { std.sys.Fs, giga_bridge.NativeWin } {
@@ -5051,8 +6130,12 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
     }
     match msg {
         Msg.CloseRequested => {
+            clear_all_deesser_listen(mut s)
             if s.dirty {
                 save_and_sync(mut s)
+            }
+            if !s.cfg.settings.minimize_to_tray_on_close {
+                let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "shutdown" }, mut s.ipc_rx_buf, 200)
             }
             cmds.quit()
         }
@@ -5094,6 +6177,24 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
                         s.ui_rev = s.ui_rev.wrapping_add(1u64)
                         s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
                         sync_popout_title(mut s)
+                        sync_pad_textfields(mut s, id)
+                        s.dirty = true
+                        break
+                    }
+                }
+                save_and_sync(mut s)
+                fetch_pad_waveform(mut s, id)
+            }
+        }
+        Msg.BrowsePadImage { id } => {
+            if giga_bridge.pick_image_file() is .Some(picked) {
+                for i in 0u64..s.cfg.sound_pads.len() {
+                    if s.cfg.sound_pads[i].id == id {
+                        let p = s.cfg.sound_pads[i].clone()
+                        p.image_path = picked
+                        s.cfg.sound_pads[i] = p
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        s.pop_adj_rev = s.pop_adj_rev.wrapping_add(1u64)
                         s.dirty = true
                         break
                     }
@@ -5101,10 +6202,20 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
                 save_and_sync(mut s)
             }
         }
+        Msg.BrowseChannelImage { id } => {
+            if giga_bridge.pick_image_file() is .Some(picked) && find_channel_by_id(s.cfg, id) is .Some(idx) {
+                let ch = s.cfg.channels[idx].clone()
+                ch.custom_image_path = picked
+                s.cfg.channels[idx] = ch
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                s.dirty = true
+                save_and_sync(mut s)
+            }
+        }
         Msg.ShufflePlayPad => {
             let playable: Vec<i32> = []
             for i in 0u64..s.cfg.sound_pads.len() {
-                if !s.cfg.sound_pads[i].file_path.is_empty() && sb_pad_matches_filter(s.cfg.sound_pads[i], s.sb_bank_filter) {
+                if !s.cfg.sound_pads[i].file_path.is_empty() && sb_pad_matches_cat_filter(s.cfg, s.cfg.sound_pads[i], s.sb_bank_filter, s.tf_sb_search.value) {
                     playable.push(s.cfg.sound_pads[i].id)
                 }
             }
@@ -5115,56 +6226,313 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
                 let _ = giga_bridge.ipc_call_raw_buf(pkt, mut s.ipc_rx_buf, 60)
             }
         }
+        Msg.SetSidetoneMuted { muted } => {
+            if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "sidetone_set", text_a: s.cfg.monitor_device_id.clone(), flag: muted }, mut s.ipc_rx_buf, 120) is .Some(rep) && rep.ok {
+                s.sidetone_state = if muted { 1 } else { 0 }
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        }
+        Msg.ScanVst3 => {
+            if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "vst3_scan", text_a: s.cfg.settings.extra_vst3_dirs.clone() }, mut s.ipc_rx_buf, 4000) is .Some(rep) && rep.ok {
+                let dec: Option<Vec<giga_model.ScannedVstInfo>> = try std.json.decode<Vec<giga_model.ScannedVstInfo>>(rep.message)
+                if dec is .Some(list) {
+                    s.scanned_vsts = list
+                    s.vst_picker_open = true
+                    s.status_note = "Found ${s.scanned_vsts.len()} VST3 plugins"
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+            }
+        }
+        Msg.AddVstPlugin { ch_id, scanned_idx } => {
+            if scanned_idx < s.scanned_vsts.len() && find_channel_by_id(s.cfg, ch_id) is .Some(ci) {
+                let vp = s.scanned_vsts[scanned_idx]
+                let ch = s.cfg.channels[ci].clone()
+                let free_slot: i32 = -1
+                for cand in 0i32..4i32 {
+                    let used = for vi in 0u64..ch.vst_slots.len() {
+                        if ch.vst_slots[vi].slot_index == cand { break true }
+                    } else { false }
+                    if !used { free_slot = cand; break }
+                }
+                if free_slot >= 0 {
+                    if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope {
+                        op: "vst3_add", id_a: ch_id, id_b: free_slot, text_a: vp.path.clone(), text_b: vp.class_id_hex.clone(),
+                    }, mut s.ipc_rx_buf, 1500) is .Some(rep) && rep.ok {
+                        ch.vst_slots.push(giga_model.VstSlotModel {
+                            slot_index: free_slot,
+                            name: vp.name.clone(),
+                            vendor: vp.vendor.clone(),
+                            path: vp.path.clone(),
+                            class_id_hex: vp.class_id_hex.clone(),
+                            bypassed: false,
+                            state_b64: "",
+                        })
+                        s.cfg.channels[ci] = ch
+                        s.dirty = true
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        save_and_sync(mut s)
+                    }
+                }
+            }
+        }
+        Msg.RemoveVstSlot { ch_id, slot_idx } => {
+            let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "vst3_remove", id_a: ch_id, id_b: slot_idx }, mut s.ipc_rx_buf, 200)
+            if find_channel_by_id(s.cfg, ch_id) is .Some(ci) {
+                let ch = s.cfg.channels[ci].clone()
+                let kept = Vec.new<giga_model.VstSlotModel>()
+                for vi in 0u64..ch.vst_slots.len() {
+                    if ch.vst_slots[vi].slot_index != slot_idx { kept.push(ch.vst_slots[vi].clone()) }
+                }
+                ch.vst_slots = kept
+                s.cfg.channels[ci] = ch
+                s.dirty = true
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                save_and_sync(mut s)
+            }
+        }
+        Msg.ToggleVstBypass { ch_id, slot_idx } => {
+            if find_channel_by_id(s.cfg, ch_id) is .Some(ci) {
+                let ch = s.cfg.channels[ci].clone()
+                let new_byp = false
+                for vi in 0u64..ch.vst_slots.len() {
+                    if ch.vst_slots[vi].slot_index == slot_idx {
+                        let sl = ch.vst_slots[vi].clone()
+                        sl.bypassed = !sl.bypassed
+                        new_byp = sl.bypassed
+                        ch.vst_slots[vi] = sl
+                    }
+                }
+                s.cfg.channels[ci] = ch
+                let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "vst3_bypass", id_a: ch_id, id_b: slot_idx, flag: new_byp }, mut s.ipc_rx_buf, 120)
+                s.dirty = true
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        }
+        Msg.OpenVstEditor { ch_id, slot_idx } => {
+            let ttl = "VST3 Editor"
+            if find_channel_by_id(s.cfg, ch_id) is .Some(ci) {
+                for vi in 0u64..s.cfg.channels[ci].vst_slots.len() {
+                    if s.cfg.channels[ci].vst_slots[vi].slot_index == slot_idx {
+                        ttl = "${s.cfg.channels[ci].name} — ${s.cfg.channels[ci].vst_slots[vi].name}"
+                    }
+                }
+            }
+            let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "vst3_editor", id_a: ch_id, id_b: slot_idx, text_a: ttl }, mut s.ipc_rx_buf, 300)
+        }
+        Msg.SaveVstState { ch_id, slot_idx } => {
+            if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "vst3_get_state", id_a: ch_id, id_b: slot_idx }, mut s.ipc_rx_buf, 300) is .Some(rep) && rep.ok {
+                if find_channel_by_id(s.cfg, ch_id) is .Some(ci) {
+                    let ch = s.cfg.channels[ci].clone()
+                    for vi in 0u64..ch.vst_slots.len() {
+                        if ch.vst_slots[vi].slot_index == slot_idx {
+                            let sl = ch.vst_slots[vi].clone()
+                            sl.state_b64 = rep.message.clone()
+                            ch.vst_slots[vi] = sl
+                        }
+                    }
+                    s.cfg.channels[ci] = ch
+                    s.dirty = true
+                    save_and_sync(mut s)
+                }
+            }
+        }
+        Msg.ReorderVst { ch_id, slot_a, slot_b } => {
+            let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "vst3_reorder", id_a: ch_id, id_b: slot_a, val_f: slot_b.to_f32() }, mut s.ipc_rx_buf, 200)
+            if find_channel_by_id(s.cfg, ch_id) is .Some(ci) {
+                let ch = s.cfg.channels[ci].clone()
+                for vi in 0u64..ch.vst_slots.len() {
+                    let sl = ch.vst_slots[vi].clone()
+                    if sl.slot_index == slot_a { sl.slot_index = slot_b }
+                    else if sl.slot_index == slot_b { sl.slot_index = slot_a }
+                    ch.vst_slots[vi] = sl
+                }
+                s.cfg.channels[ci] = ch
+                s.dirty = true
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                save_and_sync(mut s)
+            }
+        }
+        Msg.InstallUsbDriver => {
+            let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "driver_install" }, mut s.ipc_rx_buf, 500)
+            s.status_note = "Launched Virtual Audio Driver installer (UAC)"
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        }
+        Msg.RebrandAllUsb => {
+            let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "rebrand_all" }, mut s.ipc_rx_buf, 1000)
+            s.status_note = "Re-branded all BSS virtual audio endpoints"
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        }
+        Msg.RefreshUsbEndpoints => {
+            if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "usb_endpoints" }, mut s.ipc_rx_buf, 300) is .Some(rep) && rep.ok {
+                let dec: Option<Vec<giga_model.UsbEndpointInfo>> = try std.json.decode<Vec<giga_model.UsbEndpointInfo>>(rep.message)
+                if dec is .Some(list) {
+                    s.usb_endpoints = list
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+            }
+        }
+        Msg.RestartEngine => {
+            save_and_sync(mut s)
+            let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "restart_engine" }, mut s.ipc_rx_buf, 1500)
+            s.status_note = "Restarted audio engine"
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        }
+        Msg.ExportProfile => {
+            if giga_bridge.pick_save_file() is .Some(path) {
+                let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "profile_export", text_a: path }, mut s.ipc_rx_buf, 500)
+                s.status_note = "Exported profile JSON"
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        }
+        Msg.ImportProfile => {
+            if giga_bridge.pick_open_json_file() is .Some(path) {
+                if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "profile_import", text_a: path }, mut s.ipc_rx_buf, 1500) is .Some(rep) && rep.ok {
+                    let loaded: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(s.config_path)
+                    if loaded is .Some(fresh) {
+                        s.cfg = fresh
+                        s.dirty = false
+                        s.status_note = "Imported profile JSON"
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    }
+                }
+            }
+        }
+        Msg.OpenConfigFolder => {
+            let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "open_config_folder" }, mut s.ipc_rx_buf, 200)
+        }
         other => {
-            apply_msg_pure(mut s, other)
+            // Inspect tag/IDs before moving `other` into `apply_msg_pure`
+            let post_kind: u8 = 0u8
+            let post_a: i32 = 0
+            let post_b: i32 = 0
+            let post_text = ""
             match other {
-                Msg.ToggleChannelMute { id } | Msg.SetChannelVol { id, .. } => {
-                    if find_channel_by_id(s.cfg, id) is .Some(i) {
-                        let pkt = encode_bin_vol_frame(86u8, id, s.cfg.channels[i].master_volume, s.cfg.channels[i].muted)
+                Msg.ToggleChannelMute { id } | Msg.SetChannelVol { id, .. } => { post_kind = 1u8; post_a = id }
+                Msg.ToggleCellRoute { ch_id, mix_id } | Msg.ToggleCellMute { ch_id, mix_id } | Msg.SetCellVol { ch_id, mix_id, .. } => { post_kind = 2u8; post_a = ch_id; post_b = mix_id }
+                Msg.ToggleMixMute { id } | Msg.SetMixVol { id, .. } => { post_kind = 3u8; post_a = id }
+                Msg.ToggleMasterBypass | Msg.ToggleGain | Msg.SetGainDb { .. } | Msg.SetPan { .. }
+                | Msg.ToggleMono | Msg.ToggleNoiseSupp | Msg.SetHighPassHz { .. } | Msg.SetNoiseStrength { .. }
+                | Msg.ToggleGate | Msg.SetGateThresh { .. } | Msg.SetGateAttack { .. } | Msg.SetGateHold { .. } | Msg.SetGateRelease { .. } | Msg.SetGateRange { .. }
+                | Msg.ToggleEq | Msg.ToggleEqBand { .. } | Msg.SetEqBandGain { .. } | Msg.SetEqBandType { .. } | Msg.SetEqBandFreq { .. } | Msg.SetEqBandQ { .. } | Msg.ResetEqBand { .. }
+                | Msg.ToggleComp | Msg.SetCompThresh { .. } | Msg.SetCompRatio { .. } | Msg.SetCompKnee { .. } | Msg.SetCompAttack { .. } | Msg.SetCompRelease { .. } | Msg.SetCompMakeup { .. } | Msg.SetCompScHpf { .. } | Msg.SetCompLookahead { .. } | Msg.SetCompMix { .. } | Msg.ToggleCompAutoMakeup
+                | Msg.ToggleDeEsser | Msg.SetDeEsserFreq { .. } | Msg.SetDeEsserQ { .. } | Msg.SetDeEsserThresh { .. } | Msg.SetDeEsserRange { .. } | Msg.ToggleDeEsserSplit | Msg.ToggleDeEsserListen
+                | Msg.ToggleLimiter | Msg.SetLimiterCeiling { .. } | Msg.SetLimiterRelease { .. }
+                | Msg.ApplyStudioPreset { .. } | Msg.ApplyEqPreset { .. } | Msg.ApplyCompPreset { .. } | Msg.ApplyDeEsserPreset { .. } | Msg.PasteChannelFx { .. } => { post_kind = 4u8 }
+                Msg.SelectMonitorMix { .. } | Msg.ToggleMonitorMute | Msg.SetMonitorVol { .. } => { post_kind = 5u8 }
+                Msg.SelectMonitorDevice { dev_id } => { post_kind = 6u8; post_text = dev_id.clone() }
+                Msg.CreateChannel | Msg.DeleteChannel { .. } | Msg.CreateMix | Msg.DeleteMix { .. }
+                | Msg.CreatePad | Msg.DuplicatePad { .. } | Msg.ClearPadAudio { .. } | Msg.SetPadMode { .. }
+                | Msg.SetPadHotkeyPreset { .. } | Msg.SetPadBank { .. } | Msg.SetPadBankName { .. } | Msg.SetPadColor { .. }
+                | Msg.SetChannelSourceType { .. } | Msg.SetChannelDevice { .. } | Msg.AddChannelApp { .. } | Msg.AddCustomChannelApp { .. } | Msg.RemoveChannelApp { .. }
+                | Msg.ToggleMixUsbMic { .. } | Msg.ToggleMixOutputDevice { .. }
+                | Msg.CommitRecordedHotkey { .. } | Msg.ClearHotkeyBinding { .. }
+                | Msg.CommitPadName { .. } | Msg.CommitPadEmoji { .. } | Msg.ClearPadImage { .. } | Msg.ClearChannelImage { .. }
+                | Msg.AddSbCategory | Msg.DeleteSbCategory { .. } | Msg.CommitVstDirs
+                | Msg.SmartSwitchAdd { .. } | Msg.SmartSwitchRemove { .. } | Msg.SmartSwitchMove { .. } => { post_kind = 7u8 }
+                Msg.DeletePad { id } => { post_kind = 8u8; post_a = id }
+                Msg.SetPadTrimStart { id, .. } | Msg.SetPadTrimEnd { id, .. } | Msg.SetPadFadeIn { id, .. } | Msg.SetPadFadeOut { id, .. } | Msg.SetPadVol { id, .. } => { post_kind = 9u8; post_a = id }
+                Msg.SelectPad { id } | Msg.TogglePadPopout { id } | Msg.OpenPadStudio { id } => { post_kind = 10u8; post_a = id }
+                Msg.CommitChannelName { id } => { post_kind = 11u8; post_a = id }
+                Msg.CommitMixName { id } => { post_kind = 12u8; post_a = id }
+                Msg.ToggleMonitorPicker => { post_kind = 13u8 }
+                Msg.ToggleAppPicker => { post_kind = 14u8 }
+                Msg.SelectSettingsTab { idx } => { if idx == 2u8 { post_kind = 15u8 } }
+                Msg.CloseFxDrawer | Msg.SelectTab { .. } => { post_kind = 16u8 }
+                _ => ()
+            }
+
+            apply_msg_pure(mut s, other)
+
+            match post_kind {
+                1u8 => {
+                    if find_channel_by_id(s.cfg, post_a) is .Some(i) {
+                        let pkt = encode_bin_vol_frame(86u8, post_a, s.cfg.channels[i].master_volume, s.cfg.channels[i].muted)
                         let _ = giga_bridge.ipc_call_raw_buf(pkt, mut s.ipc_rx_buf, 60)
                     }
                 }
-                Msg.ToggleCellRoute { ch_id, mix_id } | Msg.ToggleCellMute { ch_id, mix_id } | Msg.SetCellVol { ch_id, mix_id, .. } => {
-                    if giga_model.find_cell(s.cfg, ch_id, mix_id) is .Some(c) {
+                2u8 => {
+                    if giga_model.find_cell(s.cfg, post_a, post_b) is .Some(c) {
                         let pkt = encode_bin_cell_frame(c.channel_id, c.mix_id, c.volume, c.routed, c.muted)
                         let _ = giga_bridge.ipc_call_raw_buf(pkt, mut s.ipc_rx_buf, 60)
                     }
                 }
-                Msg.ToggleMixMute { id } | Msg.SetMixVol { id, .. } => {
+                3u8 => {
                     for mi in 0u64..s.cfg.mixes.len() {
-                        if s.cfg.mixes[mi].id == id {
-                            let pkt = encode_bin_vol_frame(77u8, id, s.cfg.mixes[mi].master_volume, s.cfg.mixes[mi].muted)
+                        if s.cfg.mixes[mi].id == post_a {
+                            let pkt = encode_bin_vol_frame(77u8, post_a, s.cfg.mixes[mi].master_volume, s.cfg.mixes[mi].muted)
                             let _ = giga_bridge.ipc_call_raw_buf(pkt, mut s.ipc_rx_buf, 60)
                             break
                         }
                     }
                 }
-                Msg.ToggleMasterBypass | Msg.ToggleGain | Msg.SetGainDb { .. } | Msg.SetPan { .. }
-                | Msg.ToggleMono | Msg.ToggleNoiseSupp | Msg.SetHighPassHz { .. } | Msg.SetNoiseStrength { .. }
-                | Msg.ToggleGate | Msg.SetGateThresh { .. } | Msg.SetGateRange { .. }
-                | Msg.ToggleEq | Msg.ToggleEqBand { .. } | Msg.SetEqBandGain { .. }
-                | Msg.ToggleComp | Msg.SetCompThresh { .. } | Msg.SetCompRatio { .. } | Msg.SetCompMakeup { .. }
-                | Msg.ToggleCompAutoMakeup | Msg.ToggleDeEsser | Msg.SetDeEsserThresh { .. } | Msg.SetDeEsserRange { .. }
-                | Msg.ToggleDeEsserSplit | Msg.ToggleLimiter | Msg.SetLimiterCeiling { .. } => {
-                    if find_channel_by_id(s.cfg, s.selected_channel_id) is .Some(ci) {
-                        let cid = s.cfg.channels[ci].id
-                        let dsp_json = std.json.encode<giga_model.DspConfigModel>(s.cfg.channels[ci].dsp)
-                        let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope {
-                            op: "channel_set_dsp",
-                            id_a: cid,
-                            text_a: dsp_json,
-                        }, mut s.ipc_rx_buf, 60)
-                    }
-                }
-                Msg.SelectMonitorMix { .. } | Msg.ToggleMonitorMute | Msg.SetMonitorVol { .. } => {
+                4u8 => { push_selected_channel_dsp_live(mut s) }
+                5u8 => {
                     let pkt = encode_bin_vol_frame(79u8, s.cfg.monitor_mix_id, s.cfg.monitor_volume, s.cfg.monitor_muted)
                     let _ = giga_bridge.ipc_call_raw_buf(pkt, mut s.ipc_rx_buf, 60)
                 }
-                Msg.CreateChannel | Msg.DeleteChannel { .. } | Msg.CreateMix | Msg.DeleteMix { .. }
-                | Msg.CreatePad | Msg.DeletePad { .. } | Msg.ClearPadAudio { .. } | Msg.SetPadMode { .. }
-                | Msg.SetPadHotkeyPreset { .. } | Msg.SetPadBank { .. } | Msg.SetPadColor { .. } => {
+                6u8 => {
+                    let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope {
+                        op: "set_monitor", id_a: s.cfg.monitor_mix_id, val_f: s.cfg.monitor_volume, flag: s.cfg.monitor_muted, text_a: post_text,
+                    }, mut s.ipc_rx_buf, 120)
                     save_and_sync(mut s)
                 }
+                7u8 => { save_and_sync(mut s) }
+                8u8 => {
+                    let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "pad_unload", id_a: post_a }, mut s.ipc_rx_buf, 100)
+                    save_and_sync(mut s)
+                }
+                9u8 => {
+                    let saved: Option<()> = try giga_model.save_config_to_path(s.cfg, s.config_path)
+                    if saved is .Some(_) {
+                        s.dirty = false
+                        let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "pad_load", id_a: post_a }, mut s.ipc_rx_buf, 150)
+                    }
+                }
+                10u8 => { fetch_pad_waveform(mut s, post_a) }
+                11u8 => {
+                    if find_channel_by_id(s.cfg, post_a) is .Some(ci) {
+                        let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "usb_rename", id_a: post_a, flag: false, text_a: s.cfg.channels[ci].name.clone() }, mut s.ipc_rx_buf, 200)
+                    }
+                    save_and_sync(mut s)
+                }
+                12u8 => {
+                    for mi in 0u64..s.cfg.mixes.len() {
+                        if s.cfg.mixes[mi].id == post_a {
+                            let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "usb_rename", id_a: post_a, flag: true, text_a: s.cfg.mixes[mi].name.clone() }, mut s.ipc_rx_buf, 200)
+                            break
+                        }
+                    }
+                    save_and_sync(mut s)
+                }
+                13u8 => {
+                    if s.monitor_picker_open && s.daemon_online {
+                        if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "sidetone_get", text_a: s.cfg.monitor_device_id.clone() }, mut s.ipc_rx_buf, 120) is .Some(rep) {
+                            s.sidetone_state = rep.code
+                        }
+                    }
+                }
+                14u8 => {
+                    if s.app_picker_open && s.daemon_online {
+                        if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "sessions" }, mut s.ipc_rx_buf, 200) is .Some(rep) {
+                            s.sessions = rep.sessions
+                        }
+                        if s.installed_apps.is_empty() {
+                            if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "installed_apps" }, mut s.ipc_rx_buf, 1000) is .Some(rep) && rep.ok {
+                                let dec: Option<Vec<giga_model.InstalledAppInfo>> = try std.json.decode<Vec<giga_model.InstalledAppInfo>>(rep.message)
+                                if dec is .Some(apps) { s.installed_apps = apps }
+                            }
+                        }
+                    }
+                }
+                15u8 => {
+                    if s.daemon_online {
+                        if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "usb_endpoints" }, mut s.ipc_rx_buf, 300) is .Some(rep) && rep.ok {
+                            let dec: Option<Vec<giga_model.UsbEndpointInfo>> = try std.json.decode<Vec<giga_model.UsbEndpointInfo>>(rep.message)
+                            if dec is .Some(list) { s.usb_endpoints = list }
+                        }
+                    }
+                }
+                16u8 => { push_selected_channel_dsp_live(mut s) }
                 _ => ()
             }
         }
@@ -5175,11 +6543,11 @@ priv fn app_shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
     // MotionPref.Instant skips start_tracks node-map diffing on every rebuild; right-sized node capacities save RAM!
     sh.window_with(
         .Main,
-        "GIGA BLOOD",
+        "Bettter Sound System — GIGA-BLOOD",
         ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.Size { w: 1400.0, h: 820.0 } },
             motion: .Instant,
-            capacity: 768u64,
+            capacity: 1024u64,
         },
     )
     sh.on_close(Msg.CloseRequested)
@@ -5188,7 +6556,7 @@ priv fn app_shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
         let pop_spec = ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.Size { w: 480.0, h: 820.0 } },
             motion: .Instant,
-            capacity: 256u64,
+            capacity: 384u64,
         }
         if s.pop_title_pad_id == s.sb_editing_pad_id && !s.pop_title_cached.is_empty() {
             sh.window_with(.PadPopout, s.pop_title_cached, pop_spec)
@@ -5198,12 +6566,30 @@ priv fn app_shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
         }
         sh.on_close(Msg.ClosePadEditor)
     }
+    if s.mini_mixer_open {
+        let sz = if s.cfg.settings.compact_window_horizontal {
+            ui.Size { w: 620.0, h: 152.0 }
+        } else {
+            ui.Size { w: 280.0, h: 560.0 }
+        }
+        sh.window_with(
+            .MiniMixer,
+            "Bettter Sound System — Mini",
+            ui.app.WindowSpec {
+                kind: .Standard { initial_size: sz },
+                motion: .Instant,
+                capacity: 256u64,
+            },
+        )
+        sh.on_close(Msg.CloseMiniMixer)
+    }
 }
 
 priv fn app_draw(w: WinId, s: AppState, mut v: ui.View<Msg>) {
     match w {
         WinId.Main => draw(s, mut v)
         WinId.PadPopout => draw_pad_popout_window(s, mut v)
+        WinId.MiniMixer => draw_mini_mixer_window(s, mut v)
     }
 }
 
@@ -5245,7 +6631,7 @@ pub fn main() -> u8 {
             return 0
         }
 
-        let rx_init = Vec.filled<u8>(16384, 0u8)
+        let rx_init = Vec.filled<u8>(65536, 0u8)
         if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "ping" }, mut rx_init, 80) is .None {
             let _ = giga_bridge.launch_sibling("Giga.exe", "--minimized")
             giga_bridge.NativeWin.win_sleep_ms(300)
@@ -5255,14 +6641,20 @@ pub fn main() -> u8 {
         let loaded: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(cfg_path)
         let cfg = loaded ?? giga_model.create_default_config("", "")
         let first_ch = if !cfg.channels.is_empty() { cfg.channels[0].id } else { 1 }
+        let init_side = cfg.settings.sidebar_collapsed
+        let init_shrink = cfg.settings.shrink_mixes_view
+        let init_vst_dirs = cfg.settings.extra_vst3_dirs.clone()
 
         let state = AppState {
+            sidebar_collapsed: init_side,
+            shrink_mixes: init_shrink,
             selected_channel_id: first_ch,
             config_path: cfg_path,
             cfg,
             ipc_rx_buf: rx_init,
             status_note: "Connected",
         }
+        state.tf_vst_dirs.set(init_vst_dirs)
         let _ = poll_live_state(mut state, true)
         if state.devices.is_empty() {
             if giga_bridge.load_engine() {

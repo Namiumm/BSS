@@ -8,15 +8,14 @@ $outMsi = Join-Path $distDir "BettterSoundSystem-3.5.0-x64.msi"
 
 New-Item -ItemType Directory -Force -Path $driverStage, $distDir | Out-Null
 
-# 1. Stage GIGA-BLOOD mainline binaries, audio engine DLLs & icon
+# 1. Stage GIGA-BLOOD mainline binaries, VST3 host/scanner, DeepFilterNet 3 & icon
 $gigaDist = Join-Path $root "GigaBlood\dist"
 Copy-Item (Join-Path $gigaDist "Giga.exe") $stage -Force
 Copy-Item (Join-Path $gigaDist "GigaUI.exe") $stage -Force
-Copy-Item (Join-Path $gigaDist "BssAudioEngine.dll") $stage -Force
-Copy-Item (Join-Path $gigaDist "bss_deepfilter.dll") $stage -Force
+Copy-Item (Join-Path $gigaDist "BssVstHost.dll") $stage -Force
 Copy-Item (Join-Path $gigaDist "BssVstScanner.exe") $stage -Force
+Copy-Item (Join-Path $gigaDist "bss_deepfilter.dll") $stage -Force
 Copy-Item (Join-Path $root "GigaBlood\assets\giga.ico") (Join-Path $stage "giga.ico") -Force
-Copy-Item (Join-Path $root "assets\app.ico") (Join-Path $stage "app.ico") -Force
 
 # 2. Stage app-local Microsoft VC++ Redistributable CRT DLLs
 $crtDir = (Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1).FullName

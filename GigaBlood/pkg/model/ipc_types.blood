@@ -87,6 +87,36 @@ pub struct PadStateInfo {
     pub duration_sec: f32 = 0.0
 }
 
+@derive(std.Json)
+pub struct ScannedVstInfo {
+    @std.Json(rename_all: "PascalCase") pub name: str = ""
+    pub vendor: str = ""
+    pub path: str = ""
+    pub class_id_hex: str = ""
+}
+
+@derive(std.Json)
+pub struct InstalledAppInfo {
+    @std.Json(rename_all: "PascalCase") pub exe: str = ""
+    pub name: str = ""
+    pub path: str = ""
+}
+
+@derive(std.Json)
+pub struct PadWaveformInfo {
+    pub pad_id: i32 = 0
+    pub duration_sec: f32 = 0.0
+    pub peaks: Vec<f32> = []
+}
+
+@derive(std.Json)
+pub struct UsbEndpointInfo {
+    pub id: i32 = 0
+    pub kind: str = ""
+    pub name: str = ""
+    pub endpoint_id: str = ""
+}
+
 /// Unified JSON IPC request envelope over `\\.\pipe\GigaAudioIPC_v1`.
 @derive(std.Json)
 pub struct IpcEnvelope {

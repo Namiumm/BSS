@@ -350,6 +350,7 @@ pub struct ChannelDspChain {
     pub hpf2: Df2Biquad
     pub denoiser: VoiceDenoiser
     pub was_ns_active: bool
+    pub external_ns_handled: bool
     pub ns_strength: f32
 
     pub eq_active: [bool; 8]
@@ -472,6 +473,7 @@ pub fn dsp_new() -> ChannelDspChain {
         hpf2: Df2Biquad {},
         denoiser: denoiser_new(),
         was_ns_active: false,
+        external_ns_handled: false,
         ns_strength: 0.85,
         eq_active: [false; 8],
         eq_dual_stage: [false; 8],
@@ -748,6 +750,22 @@ pub fn dsp_prepare(mut ch: ChannelDspChain, sample_rate: f32) {
 pub fn dsp_set_prefer_mono(mut ch: ChannelDspChain, prefer: bool) {
     ch.prefer_mono = prefer
     denoiser_set_prefer_mono(mut ch.denoiser, prefer)
+}
+
+pub fn dsp_set_external_ns(mut ch: ChannelDspChain, handled: bool) {
+    ch.external_ns_handled = handled
+}
+
+pub fn dsp_has_active_fx(ch: ChannelDspChain) -> bool {
+    !ch.params.master_bypass && (
+        ch.params.gain_enabled
+        || ch.params.noise_supp_enabled
+        || ch.params.gate_enabled
+        || ch.params.eq_enabled
+        || ch.params.comp_enabled
+        || ch.params.de_esser_enabled
+        || ch.params.limiter_enabled
+    )
 }
 
 pub fn dsp_set_params(mut ch: ChannelDspChain, p: DspParams) {
@@ -1056,7 +1074,7 @@ pub fn dsp_process(mut ch: ChannelDspChain, mut buf: [f32], frames_in: u64) {
                 }
             }
         }
-        if do_ns && ch.ns_strength > 0.01 {
+        if do_ns && ch.ns_strength > 0.01 && !ch.external_ns_handled {
             if !ch.was_ns_active {
                 denoiser_reset(mut ch.denoiser)
                 ch.was_ns_active = true

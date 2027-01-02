@@ -4,7 +4,9 @@
 
 #define COBJMACROS
 #define CINTERFACE
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 
 #include "giga_os_internal.h"
 
@@ -22,6 +24,7 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <shellapi.h>
 #include <wctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,6 +125,12 @@ static const IID G_IID_IPart = {
 };
 static const IID G_IID_IAudioMute = {
     0xdf45aeea, 0xb74a, 0x4b6b, { 0xaf, 0xad, 0x23, 0x66, 0xb6, 0xaa, 0x01, 0x2e }
+};
+static const IID G_IID_IConnector = {
+    0x9c2c4058, 0x23f5, 0x41de, { 0x87, 0x7a, 0xdf, 0x3a, 0xf2, 0x36, 0xa0, 0x9e }
+};
+static const IID G_IID_IAudioVolumeLevel = {
+    0x7fb7b48f, 0x531d, 0x44a2, { 0xbc, 0xb3, 0x5a, 0xd5, 0xa1, 0x34, 0xb3, 0xdc }
 };
 static const CLSID G_CLSID_PolicyConfig = {
     0x870af99c, 0x171d, 0x4f9e, { 0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9 }
@@ -249,7 +258,6 @@ static HRESULT STDMETHODCALLTYPE notif_default(IMMNotificationClient *t, EDataFl
 }
 static HRESULT STDMETHODCALLTYPE notif_prop(IMMNotificationClient *t, LPCWSTR id, const PROPERTYKEY k) {
     (void)t; (void)id; (void)k;
-    InterlockedIncrement64(&g_dev_change_seq);
     return S_OK;
 }
 
@@ -632,19 +640,39 @@ static IAudioPolicyConfigC *open_audio_policy_factory(void) {
     return SUCCEEDED(hr) ? fac : NULL;
 }
 
+static HRESULT giga_ro_init_with_fallback(void) {
+    HRESULT hr = g_pRoInitialize(RO_INIT_MULTITHREADED);
+    if (hr == RPC_E_CHANGED_MODE) {
+        hr = g_pRoInitialize(RO_INIT_SINGLETHREADED);
+    }
+    return hr;
+}
+
 int32_t giga_os_route_process_to_endpoint(uint32_t pid, const wchar_t *ep_id) {
     if (pid == 0 || !ensure_winrt_procs()) return 0;
     ensure_route_cs();
-    HRESULT hr_ro = g_pRoInitialize(RO_INIT_MULTITHREADED);
+    HRESULT hr_ro = giga_ro_init_with_fallback();
     IAudioPolicyConfigC *fac = open_audio_policy_factory();
     int32_t ok = 0;
     if (fac) {
         HSTRING hdev = NULL;
-        if (ep_id && ep_id[0]) {
+        int has_ep = (ep_id && ep_id[0]) ? 1 : 0;
+        if (has_ep) {
             wchar_t full[512];
-            _snwprintf(full, 512, L"\\\\?\\SWD#MMDEVAPI#%ls#{e6327cad-dcec-4949-ae8a-991e976a79d2}", ep_id);
+            int nw = _snwprintf(full, 512, L"\\\\?\\SWD#MMDEVAPI#%ls#{e6327cad-dcec-4949-ae8a-991e976a79d2}", ep_id);
+            if (nw <= 0 || nw >= 512) {
+                fac->lpVtbl->Release(fac);
+                if (SUCCEEDED(hr_ro)) g_pRoUninitialize();
+                return 0;
+            }
             full[511] = L'\0';
-            g_pWindowsCreateString(full, (UINT32)wcslen(full), &hdev);
+            HRESULT hr_str = g_pWindowsCreateString(full, (UINT32)nw, &hdev);
+            if (FAILED(hr_str) || !hdev) {
+                if (hdev) g_pWindowsDeleteString(hdev);
+                fac->lpVtbl->Release(fac);
+                if (SUCCEEDED(hr_ro)) g_pRoUninitialize();
+                return 0;
+            }
         }
         HRESULT hr1 = fac->lpVtbl->SetPersistedDefaultAudioEndpoint(fac, pid, eRender, eConsole, hdev);
         HRESULT hr2 = fac->lpVtbl->SetPersistedDefaultAudioEndpoint(fac, pid, eRender, eMultimedia, hdev);
@@ -652,8 +680,8 @@ int32_t giga_os_route_process_to_endpoint(uint32_t pid, const wchar_t *ep_id) {
         fac->lpVtbl->Release(fac);
         if (SUCCEEDED(hr1) || SUCCEEDED(hr2)) {
             ok = 1;
-            if (ep_id && ep_id[0]) {
-                EnterCriticalSection(&g_route_cs);
+            EnterCriticalSection(&g_route_cs);
+            if (has_ep) {
                 int exists = 0;
                 for (int i = 0; i < g_routed_count; i++) {
                     if (g_routed_pids[i] == pid) { exists = 1; break; }
@@ -661,8 +689,16 @@ int32_t giga_os_route_process_to_endpoint(uint32_t pid, const wchar_t *ep_id) {
                 if (!exists && g_routed_count < GIGA_MAX_ROUTED_PIDS) {
                     g_routed_pids[g_routed_count++] = pid;
                 }
-                LeaveCriticalSection(&g_route_cs);
+            } else {
+                for (int i = 0; i < g_routed_count; i++) {
+                    if (g_routed_pids[i] == pid) {
+                        g_routed_pids[i] = g_routed_pids[g_routed_count - 1];
+                        g_routed_count--;
+                        break;
+                    }
+                }
             }
+            LeaveCriticalSection(&g_route_cs);
         }
     }
     if (SUCCEEDED(hr_ro)) g_pRoUninitialize();
@@ -672,23 +708,217 @@ int32_t giga_os_route_process_to_endpoint(uint32_t pid, const wchar_t *ep_id) {
 int32_t giga_os_restore_all_routes(void) {
     if (!ensure_winrt_procs()) return 0;
     ensure_route_cs();
-    HRESULT hr_ro = g_pRoInitialize(RO_INIT_MULTITHREADED);
+    uint32_t pids_copy[GIGA_MAX_ROUTED_PIDS];
+    int count = 0;
+    EnterCriticalSection(&g_route_cs);
+    count = g_routed_count;
+    if (count > GIGA_MAX_ROUTED_PIDS) count = GIGA_MAX_ROUTED_PIDS;
+    if (count > 0) memcpy(pids_copy, g_routed_pids, (size_t)count * sizeof(uint32_t));
+    g_routed_count = 0;
+    LeaveCriticalSection(&g_route_cs);
+
+    HRESULT hr_ro = giga_ro_init_with_fallback();
     IAudioPolicyConfigC *fac = open_audio_policy_factory();
     int32_t ok = 0;
     if (fac) {
-        EnterCriticalSection(&g_route_cs);
-        for (int i = 0; i < g_routed_count; i++) {
-            uint32_t pid = g_routed_pids[i];
+        for (int i = 0; i < count; i++) {
+            uint32_t pid = pids_copy[i];
             fac->lpVtbl->SetPersistedDefaultAudioEndpoint(fac, pid, eRender, eConsole, NULL);
             fac->lpVtbl->SetPersistedDefaultAudioEndpoint(fac, pid, eRender, eMultimedia, NULL);
         }
-        g_routed_count = 0;
-        LeaveCriticalSection(&g_route_cs);
         fac->lpVtbl->Release(fac);
         ok = 1;
     }
     if (SUCCEEDED(hr_ro)) g_pRoUninitialize();
     return ok;
+}
+
+int32_t giga_os_test_policy_config(void) {
+    if (!ensure_winrt_procs()) return 0;
+    HRESULT hr_ro = giga_ro_init_with_fallback();
+    IAudioPolicyConfigC *fac = open_audio_policy_factory();
+    int32_t ok = 0;
+    if (fac) {
+        fac->lpVtbl->Release(fac);
+        ok = 1;
+    }
+    if (SUCCEEDED(hr_ro)) g_pRoUninitialize();
+    return ok;
+}
+
+// =========================================================================
+// Per-App Session Volume / Mute with Seq-Invalidated Cache (128 entries)
+// =========================================================================
+#define GIGA_VOL_CACHE_CAP 128
+typedef struct {
+    uint32_t pid;
+    wchar_t  ep_lower[BSS_MAX_ID_STR];
+    float    vol;
+    int32_t  muted;
+} GigaVolCacheEntry;
+
+static CRITICAL_SECTION  g_vol_cs;
+static volatile LONG     g_vol_cs_init = 0;
+static GigaVolCacheEntry g_vol_cache[GIGA_VOL_CACHE_CAP];
+static int               g_vol_cache_count = 0;
+static uint64_t          g_vol_cache_seq = 0;
+
+static void ensure_vol_cs(void) {
+    if (InterlockedCompareExchange(&g_vol_cs_init, 0, 0) == 2) return;
+    if (InterlockedCompareExchange(&g_vol_cs_init, 1, 0) == 0) {
+        InitializeCriticalSection(&g_vol_cs);
+        InterlockedExchange(&g_vol_cs_init, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_vol_cs_init, 2, 2) != 2) Sleep(0);
+    }
+}
+
+static void copy_wstr_lower(wchar_t *dst, size_t cap, const wchar_t *src) {
+    if (!dst || cap == 0) return;
+    dst[0] = L'\0';
+    if (!src) return;
+    size_t i = 0;
+    while (src[i] && i + 1 < cap) {
+        dst[i] = (wchar_t)towlower(src[i]);
+        i++;
+    }
+    dst[i] = L'\0';
+}
+
+int32_t giga_os_apply_session_volume(uint32_t pid, const wchar_t *ep_id, float volume, int32_t muted) {
+    if (pid == GetCurrentProcessId()) return 0;
+    if (pid != 0) {
+        wchar_t pname[BSS_MAX_STR] = {0};
+        wchar_t ppath[BSS_MAX_STR] = {0};
+        if (resolve_pid_info(pid, pname, BSS_MAX_STR, ppath, BSS_MAX_STR)) {
+            if (_wcsicmp(pname, L"Giga.exe") == 0 ||
+                _wcsicmp(pname, L"GigaUI.exe") == 0 ||
+                _wcsicmp(pname, L"BettterSoundSystem.exe") == 0) {
+                return 0;
+            }
+        }
+    }
+
+    float clamped_vol = giga_clamp_f32(volume, 0.0f, 1.0f);
+    int32_t norm_muted = muted ? 1 : 0;
+    wchar_t ep_lower[BSS_MAX_ID_STR];
+    copy_wstr_lower(ep_lower, BSS_MAX_ID_STR, ep_id ? ep_id : L"");
+
+    uint64_t cur_seq = giga_os_device_change_seq();
+    ensure_vol_cs();
+    EnterCriticalSection(&g_vol_cs);
+    if (g_vol_cache_seq != cur_seq) {
+        g_vol_cache_count = 0;
+        g_vol_cache_seq = cur_seq;
+    } else {
+        for (int i = 0; i < g_vol_cache_count; i++) {
+            if (g_vol_cache[i].pid == pid && wcscmp(g_vol_cache[i].ep_lower, ep_lower) == 0) {
+                if (fabsf(g_vol_cache[i].vol - clamped_vol) < 0.004f && g_vol_cache[i].muted == norm_muted) {
+                    LeaveCriticalSection(&g_vol_cs);
+                    return 1;
+                }
+                break;
+            }
+        }
+    }
+    LeaveCriticalSection(&g_vol_cs);
+
+    HRESULT hr_com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    int32_t applied_ok = 0;
+    IMMDeviceEnumerator *en = NULL;
+    if (SUCCEEDED(CoCreateInstance(&G_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &G_IID_IMMDeviceEnumerator, (void **)&en)) && en) {
+        IMMDevice *dev = NULL;
+        HRESULT hr_dev = (!ep_id || !ep_id[0])
+            ? IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &dev)
+            : IMMDeviceEnumerator_GetDevice(en, ep_id, &dev);
+        if (SUCCEEDED(hr_dev) && dev) {
+            IAudioSessionManager2 *mgr = NULL;
+            if (SUCCEEDED(IMMDevice_Activate(dev, &G_IID_IAudioSessionManager2, CLSCTX_ALL, NULL, (void **)&mgr)) && mgr) {
+                IAudioSessionEnumerator *se = NULL;
+                if (SUCCEEDED(IAudioSessionManager2_GetSessionEnumerator(mgr, &se)) && se) {
+                    int cnt = 0;
+                    IAudioSessionEnumerator_GetCount(se, &cnt);
+                    for (int i = 0; i < cnt; i++) {
+                        IAudioSessionControl *sc = NULL;
+                        if (FAILED(IAudioSessionEnumerator_GetSession(se, i, &sc)) || !sc) continue;
+                        IAudioSessionControl2 *sc2 = NULL;
+                        if (SUCCEEDED(IAudioSessionControl_QueryInterface(sc, &G_IID_IAudioSessionControl2, (void **)&sc2)) && sc2) {
+                            DWORD spid = 0;
+                            IAudioSessionControl2_GetProcessId(sc2, &spid);
+                            if (IAudioSessionControl2_IsSystemSoundsSession(sc2) == S_OK) spid = 0;
+                            if (spid == pid) {
+                                int skip_self = 0;
+                                LPWSTR sid = NULL;
+                                if (SUCCEEDED(IAudioSessionControl2_GetSessionIdentifier(sc2, &sid)) && sid) {
+                                    if (wcsistr_hit(sid, L"giga.exe") ||
+                                        wcsistr_hit(sid, L"gigaui.exe") ||
+                                        wcsistr_hit(sid, L"betttersoundsystem.exe")) {
+                                        skip_self = 1;
+                                    }
+                                    CoTaskMemFree(sid);
+                                }
+                                if (!skip_self) {
+                                    ISimpleAudioVolume *sav = NULL;
+                                    if (SUCCEEDED(IAudioSessionControl_QueryInterface(sc, &G_IID_ISimpleAudioVolume, (void **)&sav)) && sav) {
+                                        float cur_vol = -1.0f;
+                                        BOOL cur_mute = FALSE;
+                                        ISimpleAudioVolume_GetMasterVolume(sav, &cur_vol);
+                                        ISimpleAudioVolume_GetMute(sav, &cur_mute);
+                                        HRESULT hr_v = S_OK, hr_m = S_OK;
+                                        if (fabsf(cur_vol - clamped_vol) > 0.005f) {
+                                            hr_v = ISimpleAudioVolume_SetMasterVolume(sav, clamped_vol, NULL);
+                                        }
+                                        if ((cur_mute != FALSE) != (norm_muted != 0)) {
+                                            hr_m = ISimpleAudioVolume_SetMute(sav, norm_muted ? TRUE : FALSE, NULL);
+                                        }
+                                        if (SUCCEEDED(hr_v) && SUCCEEDED(hr_m)) {
+                                            applied_ok = 1;
+                                        }
+                                        ISimpleAudioVolume_Release(sav);
+                                    }
+                                }
+                            }
+                            IAudioSessionControl2_Release(sc2);
+                        }
+                        IAudioSessionControl_Release(sc);
+                    }
+                    IAudioSessionEnumerator_Release(se);
+                }
+                IAudioSessionManager2_Release(mgr);
+            }
+            IMMDevice_Release(dev);
+        }
+        IMMDeviceEnumerator_Release(en);
+    }
+    if (SUCCEEDED(hr_com)) CoUninitialize();
+
+    if (applied_ok) {
+        EnterCriticalSection(&g_vol_cs);
+        if (g_vol_cache_seq != cur_seq) {
+            g_vol_cache_count = 0;
+            g_vol_cache_seq = cur_seq;
+        }
+        int found = -1;
+        for (int i = 0; i < g_vol_cache_count; i++) {
+            if (g_vol_cache[i].pid == pid && wcscmp(g_vol_cache[i].ep_lower, ep_lower) == 0) {
+                found = i;
+                break;
+            }
+        }
+        if (found < 0) {
+            if (g_vol_cache_count >= GIGA_VOL_CACHE_CAP) {
+                g_vol_cache_count = 0;
+            }
+            found = g_vol_cache_count++;
+            g_vol_cache[found].pid = pid;
+            copy_wstr(g_vol_cache[found].ep_lower, BSS_MAX_ID_STR, ep_lower);
+        }
+        g_vol_cache[found].vol = clamped_vol;
+        g_vol_cache[found].muted = norm_muted;
+        LeaveCriticalSection(&g_vol_cs);
+    }
+
+    return applied_ok;
 }
 
 // =========================================================================
@@ -782,81 +1012,362 @@ int32_t giga_os_set_default_endpoint(int is_capture, const wchar_t *ep_id) {
 }
 
 // =========================================================================
-// IDeviceTopology Hardware Sidetone Mute
+// Safe IDeviceTopology Hardware Sidetone Mute & Query
+// Strictly isolates pure hardware mic sidetone branches (reachesMic && !reachesPc)
+// so main headphone playback on USB mics can NEVER be accidentally muted!
 // =========================================================================
-static void mute_sidetone_part_walk(IPart *part, int depth, int32_t muted, int32_t *touched) {
-    if (!part || depth > 8) return;
-    LPWSTR nm = NULL;
-    int is_side = 0;
-    if (SUCCEEDED(IPart_GetName(part, &nm)) && nm) {
-        if (wcsistr_hit(nm, L"sidetone") || wcsistr_hit(nm, L"microphone") || wcsistr_hit(nm, L"mic")) {
-            is_side = 1;
+static int is_ks_base_guid(const GUID *g) {
+    static const uint8_t kD4[8] = { 0xB9, 0x17, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96 };
+    return g->Data2 == 0xF70F && g->Data3 == 0x11D0 && memcmp(g->Data4, kD4, 8) == 0;
+}
+
+static int is_pc_audio_stream_subtype(const GUID *g) {
+    // KSCATEGORY_AUDIO {6994AD04-93EF-11D0-A3CC-00A0C9223196}
+    static const GUID kKsCatAudio = { 0x6994AD04, 0x93EF, 0x11D0, { 0xA3, 0xCC, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96 } };
+    // KSNODETYPE_AUDIO_ENGINE {35CAF6E4-F3B3-4168-BB4B-55E77A461C7E}
+    static const GUID kKsAudioEngine = { 0x35CAF6E4, 0xF3B3, 0x4168, { 0xBB, 0x4B, 0x55, 0xE7, 0x7A, 0x46, 0x1C, 0x7E } };
+    if (IsEqualGUID(g, &kKsCatAudio) || IsEqualGUID(g, &kKsAudioEngine)) return 1;
+    // KSNODETYPE_LEGACY_AUDIO_CONNECTOR (0xDFF21FE4)
+    if (is_ks_base_guid(g) && g->Data1 == 0xDFF21FE4u) return 1;
+    return 0;
+}
+
+static int is_mic_sidetone_subtype(const GUID *g) {
+    if (!is_ks_base_guid(g)) return 0;
+    // KSNODETYPE_MICROPHONE (0xDFF21BE1) .. KSNODETYPE_PROCESSING_MICROPHONE_ARRAY (0xDFF21BE6) & KSNODETYPE_HEADSET (0xDFF21DF2)
+    return ((g->Data1 >= 0xDFF21BE1u && g->Data1 <= 0xDFF21BE6u) || g->Data1 == 0xDFF21DF2u) ? 1 : 0;
+}
+
+static int is_mic_sidetone_name(const wchar_t *name) {
+    if (!name || !name[0]) return 0;
+    wchar_t low[256];
+    copy_wstr_lower(low, 256, name);
+    if (wcsstr(low, L"microphone") != NULL) return 1;
+    if (wcsstr(low, L"sidetone") != NULL) return 1;
+    if (wcsstr(low, L"mic monitoring") != NULL) return 1;
+    if (wcscmp(low, L"mic") == 0) return 1;
+    if (wcsncmp(low, L"mic ", 4) == 0) return 1;
+    if (wcsstr(low, L" mic") != NULL) return 1;
+    return 0;
+}
+
+#define GIGA_TOPO_MAX_PARTS 256
+#define GIGA_TOPO_MAX_CTRLS 64
+
+typedef struct {
+    int reaches_mic;
+    int reaches_pc;
+} TopoFlags;
+
+typedef struct {
+    UINT      lid;
+    int       state; // 1 = visiting (cycle guard), 2 = done
+    TopoFlags flags;
+    IPart    *part;
+} TopoNodeEntry;
+
+typedef struct {
+    TopoNodeEntry entries[GIGA_TOPO_MAX_PARTS];
+    int           count;
+} TopoWalk;
+
+typedef struct {
+    IAudioMute        *mutes[GIGA_TOPO_MAX_CTRLS];
+    int                mute_count;
+    IAudioVolumeLevel *vols[GIGA_TOPO_MAX_CTRLS];
+    int                vol_count;
+} SidetoneCtrls;
+
+static void sidetone_ctrls_release(SidetoneCtrls *c) {
+    if (!c) return;
+    for (int i = 0; i < c->mute_count; i++) {
+        if (c->mutes[i]) IAudioMute_Release(c->mutes[i]);
+    }
+    for (int i = 0; i < c->vol_count; i++) {
+        if (c->vols[i]) IAudioVolumeLevel_Release(c->vols[i]);
+    }
+    c->mute_count = 0;
+    c->vol_count = 0;
+}
+
+static TopoFlags analyze_topology_node(IPart *part, TopoWalk *w) {
+    TopoFlags zero = { 0, 0 };
+    if (!part || !w) return zero;
+
+    UINT lid = 0;
+    if (FAILED(IPart_GetLocalId(part, &lid))) return zero;
+
+    for (int i = 0; i < w->count; i++) {
+        if (w->entries[i].lid == lid) {
+            return (w->entries[i].state == 2) ? w->entries[i].flags : zero;
         }
+    }
+    if (w->count >= GIGA_TOPO_MAX_PARTS) return zero;
+
+    int idx = w->count++;
+    w->entries[idx].lid = lid;
+    w->entries[idx].state = 1;
+    w->entries[idx].flags = zero;
+    w->entries[idx].part = NULL;
+
+    TopoFlags flags = { 0, 0 };
+    PartType ptype = Connector;
+    IPart_GetPartType(part, &ptype);
+    GUID subtype;
+    memset(&subtype, 0, sizeof(subtype));
+    IPart_GetSubType(part, &subtype);
+
+    wchar_t raw_name[256] = {0};
+    LPWSTR nm = NULL;
+    if (SUCCEEDED(IPart_GetName(part, &nm)) && nm) {
+        copy_wstr(raw_name, 256, nm);
         CoTaskMemFree(nm);
     }
-    if (is_side) {
-        IAudioMute *am = NULL;
-        if (SUCCEEDED(IPart_Activate(part, CLSCTX_ALL, &G_IID_IAudioMute, (void **)&am)) && am) {
-            if (SUCCEEDED(IAudioMute_SetMute(am, muted ? TRUE : FALSE, NULL))) (*touched)++;
-            IAudioMute_Release(am);
+
+    if (ptype == Connector) {
+        // Software_IO connectors are ALWAYS the PC WASAPI playback stream pin — NEVER a physical mic capsule,
+        // even if the device's friendly name contains "Mic" or "Microphone"!
+        IConnector *conn = NULL;
+        ConnectorType ctype = Unknown_Connector;
+        if (SUCCEEDED(IPart_QueryInterface(part, &G_IID_IConnector, (void **)&conn)) && conn) {
+            IConnector_GetType(conn, &ctype);
+            IConnector_Release(conn);
+        }
+        if (ctype == Software_IO || is_pc_audio_stream_subtype(&subtype)) {
+            flags.reaches_pc = 1;
+        } else if (is_mic_sidetone_subtype(&subtype) || is_mic_sidetone_name(raw_name)) {
+            flags.reaches_mic = 1;
         }
     }
+
     IPartsList *inc = NULL;
+    int has_incoming = 0;
     if (SUCCEEDED(IPart_EnumPartsIncoming(part, &inc)) && inc) {
-        UINT n = 0;
-        IPartsList_GetCount(inc, &n);
-        for (UINT i = 0; i < n; i++) {
-            IPart *child = NULL;
-            if (SUCCEEDED(IPartsList_GetPart(inc, i, &child)) && child) {
-                mute_sidetone_part_walk(child, depth + 1, muted, touched);
-                IPart_Release(child);
+        UINT cnt = 0;
+        if (SUCCEEDED(IPartsList_GetCount(inc, &cnt)) && cnt > 0) {
+            has_incoming = 1;
+            for (UINT i = 0; i < cnt; i++) {
+                IPart *child = NULL;
+                if (SUCCEEDED(IPartsList_GetPart(inc, i, &child)) && child) {
+                    TopoFlags cf = analyze_topology_node(child, w);
+                    if (cf.reaches_mic) flags.reaches_mic = 1;
+                    if (cf.reaches_pc) flags.reaches_pc = 1;
+                    IPart_Release(child);
+                }
             }
         }
         IPartsList_Release(inc);
     }
+
+    // Any leaf connector that isn't explicitly a mic/sidetone leaf is treated conservatively as PC stream
+    // so we NEVER accidentally mute the main playback signal path!
+    if (ptype == Connector && !has_incoming && !flags.reaches_mic) {
+        flags.reaches_pc = 1;
+    }
+
+    IPart_AddRef(part);
+    w->entries[idx].flags = flags;
+    w->entries[idx].part = part;
+    w->entries[idx].state = 2;
+    return flags;
+}
+
+static int collect_sidetone_controls(const wchar_t *ep_id, SidetoneCtrls *out) {
+    memset(out, 0, sizeof(*out));
+    if (!ep_id || !ep_id[0]) return 0;
+
+    IMMDeviceEnumerator *en = NULL;
+    if (FAILED(CoCreateInstance(&G_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &G_IID_IMMDeviceEnumerator, (void **)&en)) || !en) {
+        return 0;
+    }
+    IMMDevice *dev = NULL;
+    IDeviceTopology *topo = NULL;
+    IConnector *conn = NULL;
+    IConnector *peer = NULL;
+    IPart *root_part = NULL;
+
+    if (SUCCEEDED(IMMDeviceEnumerator_GetDevice(en, ep_id, &dev)) && dev) {
+        if (SUCCEEDED(IMMDevice_Activate(dev, &G_IID_IDeviceTopology, CLSCTX_ALL, NULL, (void **)&topo)) && topo) {
+            if (SUCCEEDED(IDeviceTopology_GetConnector(topo, 0, &conn)) && conn) {
+                if (SUCCEEDED(IConnector_GetConnectedTo(conn, &peer)) && peer) {
+                    IConnector_QueryInterface(peer, &G_IID_IPart, (void **)&root_part);
+                    IConnector_Release(peer);
+                }
+                IConnector_Release(conn);
+            }
+            IDeviceTopology_Release(topo);
+        }
+        IMMDevice_Release(dev);
+    }
+    IMMDeviceEnumerator_Release(en);
+
+    if (!root_part) return 0;
+
+    TopoWalk *w = (TopoWalk *)calloc(1, sizeof(TopoWalk));
+    if (!w) {
+        IPart_Release(root_part);
+        return 0;
+    }
+
+    TopoFlags root_flags = analyze_topology_node(root_part, w);
+    IPart_Release(root_part);
+
+    // Require BOTH a PC playback stream branch AND a separate physical mic branch on this endpoint
+    // before touching any control — guarantees master headphone playback can NEVER be muted!
+    if (root_flags.reaches_pc && root_flags.reaches_mic) {
+        for (int i = 0; i < w->count; i++) {
+            if (w->entries[i].state != 2 || !w->entries[i].part) continue;
+            if (!w->entries[i].flags.reaches_mic || w->entries[i].flags.reaches_pc) continue;
+
+            if (out->mute_count < GIGA_TOPO_MAX_CTRLS) {
+                IAudioMute *am = NULL;
+                if (SUCCEEDED(IPart_Activate(w->entries[i].part, CLSCTX_ALL, &G_IID_IAudioMute, (void **)&am)) && am) {
+                    out->mutes[out->mute_count++] = am;
+                }
+            }
+            if (out->vol_count < GIGA_TOPO_MAX_CTRLS) {
+                IAudioVolumeLevel *av = NULL;
+                if (SUCCEEDED(IPart_Activate(w->entries[i].part, CLSCTX_ALL, &G_IID_IAudioVolumeLevel, (void **)&av)) && av) {
+                    out->vols[out->vol_count++] = av;
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < w->count; i++) {
+        if (w->entries[i].part) IPart_Release(w->entries[i].part);
+    }
+    free(w);
+
+    return (out->mute_count > 0 || out->vol_count > 0) ? 1 : 0;
+}
+
+int32_t giga_os_get_sidetone_state_w(const wchar_t *ep_id) {
+    if (!ep_id || !ep_id[0]) return -1;
+    HRESULT hr_com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    SidetoneCtrls ctrls;
+    int32_t state = -1;
+    if (collect_sidetone_controls(ep_id, &ctrls)) {
+        if (ctrls.mute_count > 0) {
+            state = 1; // assume muted unless any node is unmuted
+            for (int i = 0; i < ctrls.mute_count; i++) {
+                BOOL is_muted = FALSE;
+                if (SUCCEEDED(IAudioMute_GetMute(ctrls.mutes[i], &is_muted)) && !is_muted) {
+                    state = 0; // unmuted / audible
+                    break;
+                }
+            }
+        } else if (ctrls.vol_count > 0) {
+            state = 1; // minimized / muted
+            for (int i = 0; i < ctrls.vol_count && state == 1; i++) {
+                UINT chs = 0;
+                if (SUCCEEDED(IAudioVolumeLevel_GetChannelCount(ctrls.vols[i], &chs))) {
+                    for (UINT c = 0; c < chs; c++) {
+                        float min_db = -96.0f, max_db = 0.0f, step = 1.0f, cur_db = 0.0f;
+                        if (SUCCEEDED(IAudioVolumeLevel_GetLevelRange(ctrls.vols[i], c, &min_db, &max_db, &step)) &&
+                            SUCCEEDED(IAudioVolumeLevel_GetLevel(ctrls.vols[i], c, &cur_db))) {
+                            if (cur_db > min_db + 1.0f) {
+                                state = 0; // audible
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        sidetone_ctrls_release(&ctrls);
+    }
+    if (SUCCEEDED(hr_com)) CoUninitialize();
+    return state;
 }
 
 int32_t giga_os_set_sidetone_muted_w(const wchar_t *ep_id, int32_t muted) {
     if (!ep_id || !ep_id[0]) return 0;
     HRESULT hr_com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    IMMDeviceEnumerator *en = NULL;
-    int32_t touched = 0;
-    if (SUCCEEDED(CoCreateInstance(&G_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &G_IID_IMMDeviceEnumerator, (void **)&en)) && en) {
-        IMMDevice *dev = NULL;
-        if (SUCCEEDED(IMMDeviceEnumerator_GetDevice(en, ep_id, &dev)) && dev) {
-            IDeviceTopology *topo = NULL;
-            if (SUCCEEDED(IMMDevice_Activate(dev, &G_IID_IDeviceTopology, CLSCTX_ALL, NULL, (void **)&topo)) && topo) {
-                IConnector *conn = NULL;
-                if (SUCCEEDED(IDeviceTopology_GetConnector(topo, 0, &conn)) && conn) {
-                    IConnector *peer = NULL;
-                    if (SUCCEEDED(IConnector_GetConnectedTo(conn, &peer)) && peer) {
-                        IPart *part = NULL;
-                        if (SUCCEEDED(IConnector_QueryInterface(peer, &G_IID_IPart, (void **)&part)) && part) {
-                            mute_sidetone_part_walk(part, 0, muted, &touched);
-                            IPart_Release(part);
-                        }
-                        IConnector_Release(peer);
-                    }
-                    IConnector_Release(conn);
+    SidetoneCtrls ctrls;
+    int32_t changed = 0;
+    if (collect_sidetone_controls(ep_id, &ctrls)) {
+        if (ctrls.mute_count > 0) {
+            for (int i = 0; i < ctrls.mute_count; i++) {
+                if (SUCCEEDED(IAudioMute_SetMute(ctrls.mutes[i], muted ? TRUE : FALSE, NULL))) {
+                    changed = 1;
                 }
-                IDeviceTopology_Release(topo);
             }
-            IMMDevice_Release(dev);
+        } else {
+            // Fallback for USB mics that only expose a sidetone volume node (no mute node)
+            for (int i = 0; i < ctrls.vol_count; i++) {
+                UINT chs = 0;
+                if (SUCCEEDED(IAudioVolumeLevel_GetChannelCount(ctrls.vols[i], &chs))) {
+                    for (UINT c = 0; c < chs; c++) {
+                        float min_db = -96.0f, max_db = 0.0f, step = 1.0f;
+                        if (SUCCEEDED(IAudioVolumeLevel_GetLevelRange(ctrls.vols[i], c, &min_db, &max_db, &step))) {
+                            float target_db = muted ? min_db : giga_clamp_f32(0.0f, min_db, max_db);
+                            if (SUCCEEDED(IAudioVolumeLevel_SetLevel(ctrls.vols[i], c, target_db, NULL))) {
+                                changed = 1;
+                            }
+                        }
+                    }
+                }
+            }
         }
-        IMMDeviceEnumerator_Release(en);
+        sidetone_ctrls_release(&ctrls);
     }
     if (SUCCEEDED(hr_com)) CoUninitialize();
-    return touched > 0 ? 1 : 0;
+    return changed;
 }
 
 // =========================================================================
-// Media Foundation Compressed Audio Decoder (Lazy MFPlat/MFReadWrite load — zero startup DLL!)
+// Media Foundation Compressed Audio Decoder (Thread-safe Lazy MFPlat/MFReadWrite load)
 // Returns number of interleaved stereo float32 samples written (frames * 2).
 // =========================================================================
 typedef HRESULT (STDAPICALLTYPE *PFN_MFStartup)(ULONG, DWORD);
 typedef HRESULT (STDAPICALLTYPE *PFN_MFShutdown)(void);
 typedef HRESULT (STDAPICALLTYPE *PFN_MFCreateMediaType)(IMFMediaType **);
 typedef HRESULT (STDAPICALLTYPE *PFN_MFCreateSourceReaderFromURL)(LPCWSTR, IMFAttributes *, IMFSourceReader **);
+
+static INIT_ONCE                       g_mf_once = INIT_ONCE_STATIC_INIT;
+static PFN_MFStartup                   g_pMFStartup = NULL;
+static PFN_MFShutdown                  g_pMFShutdown = NULL;
+static PFN_MFCreateMediaType           g_pMFCreateMediaType = NULL;
+static PFN_MFCreateSourceReaderFromURL g_pMFCreateSourceReaderFromURL = NULL;
+
+static BOOL CALLBACK init_mf_procs_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    HMODULE h_mfplat = LoadLibraryW(L"MFPlat.dll");
+    HMODULE h_mfrw   = LoadLibraryW(L"MFReadWrite.dll");
+    if (h_mfplat) {
+        g_pMFStartup         = (PFN_MFStartup)GetProcAddress(h_mfplat, "MFStartup");
+        g_pMFShutdown        = (PFN_MFShutdown)GetProcAddress(h_mfplat, "MFShutdown");
+        g_pMFCreateMediaType = (PFN_MFCreateMediaType)GetProcAddress(h_mfplat, "MFCreateMediaType");
+    }
+    if (h_mfrw) {
+        g_pMFCreateSourceReaderFromURL = (PFN_MFCreateSourceReaderFromURL)GetProcAddress(h_mfrw, "MFCreateSourceReaderFromURL");
+    }
+    return TRUE;
+}
+
+static inline float mf_read_sample(const BYTE *p, int is_float, UINT32 bits) {
+    if (is_float && bits == 32) {
+        float v = 0.0f;
+        memcpy(&v, p, sizeof(float));
+        return giga_isfinite_f32(v) ? v : 0.0f;
+    }
+    if (bits == 16) {
+        int16_t v = 0;
+        memcpy(&v, p, sizeof(int16_t));
+        return (float)v / 32768.0f;
+    }
+    if (bits == 24) {
+        int32_t v = ((int32_t)p[0]) | (((int32_t)p[1]) << 8) | (((int32_t)(int8_t)p[2]) << 16);
+        return (float)v / 8388608.0f;
+    }
+    if (bits == 32) {
+        int32_t v = 0;
+        memcpy(&v, p, sizeof(int32_t));
+        return (float)v / 2147483648.0f;
+    }
+    return 0.0f;
+}
 
 int32_t giga_os_mf_decode_file(
     const uint8_t *path_utf8, uint64_t path_len,
@@ -868,28 +1379,15 @@ int32_t giga_os_mf_decode_file(
     giga_utf8_to_wide(path_utf8, path_len, wpath, 1024);
     if (!wpath[0]) return 0;
 
-    static HMODULE h_mfplat = NULL;
-    static HMODULE h_mfrw = NULL;
-    static PFN_MFStartup pMFStartup = NULL;
-    static PFN_MFShutdown pMFShutdown = NULL;
-    static PFN_MFCreateMediaType pMFCreateMediaType = NULL;
-    static PFN_MFCreateSourceReaderFromURL pMFCreateSourceReaderFromURL = NULL;
-    if (!pMFStartup) {
-        h_mfplat = LoadLibraryW(L"MFPlat.dll");
-        h_mfrw = LoadLibraryW(L"MFReadWrite.dll");
-        if (h_mfplat) {
-            pMFStartup = (PFN_MFStartup)GetProcAddress(h_mfplat, "MFStartup");
-            pMFShutdown = (PFN_MFShutdown)GetProcAddress(h_mfplat, "MFShutdown");
-            pMFCreateMediaType = (PFN_MFCreateMediaType)GetProcAddress(h_mfplat, "MFCreateMediaType");
-        }
-        if (h_mfrw) {
-            pMFCreateSourceReaderFromURL = (PFN_MFCreateSourceReaderFromURL)GetProcAddress(h_mfrw, "MFCreateSourceReaderFromURL");
-        }
-    }
-    if (!pMFStartup || !pMFShutdown || !pMFCreateMediaType || !pMFCreateSourceReaderFromURL) return 0;
+    InitOnceExecuteOnce(&g_mf_once, init_mf_procs_once, NULL, NULL);
+    if (!g_pMFStartup || !g_pMFShutdown || !g_pMFCreateMediaType || !g_pMFCreateSourceReaderFromURL) return 0;
+
+    // Support up to 5 minutes stereo @ 48 kHz (300 * 48000 * 2 = 28,800,000 floats)
+    const uint64_t kMax5MinFloats = 300ULL * 48000ULL * 2ULL;
+    uint64_t cap_floats = (max_floats > kMax5MinFloats) ? kMax5MinFloats : max_floats;
 
     HRESULT hr_com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    HRESULT hr_mf = pMFStartup(MF_VERSION, MFSTARTUP_LITE);
+    HRESULT hr_mf = g_pMFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (FAILED(hr_mf)) {
         if (SUCCEEDED(hr_com)) CoUninitialize();
         return 0;
@@ -898,58 +1396,433 @@ int32_t giga_os_mf_decode_file(
     IMFSourceReader *reader = NULL;
     uint64_t written = 0;
 
-    if (SUCCEEDED(pMFCreateSourceReaderFromURL(wpath, NULL, &reader)) && reader) {
+    if (SUCCEEDED(g_pMFCreateSourceReaderFromURL(wpath, NULL, &reader)) && reader) {
+        HRESULT hr_fmt = E_FAIL;
         IMFMediaType *req = NULL;
-        if (SUCCEEDED(pMFCreateMediaType(&req)) && req) {
+        if (SUCCEEDED(g_pMFCreateMediaType(&req)) && req) {
             IMFMediaType_SetGUID(req, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
             IMFMediaType_SetGUID(req, &MF_MT_SUBTYPE, &MFAudioFormat_Float);
-            IMFSourceReader_SetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, req);
+            hr_fmt = IMFSourceReader_SetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, req);
             IMFMediaType_Release(req);
+            req = NULL;
+        }
+        if (FAILED(hr_fmt)) {
+            // Fallback to 16-bit PCM
+            if (SUCCEEDED(g_pMFCreateMediaType(&req)) && req) {
+                IMFMediaType_SetGUID(req, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+                IMFMediaType_SetGUID(req, &MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+                hr_fmt = IMFSourceReader_SetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, req);
+                IMFMediaType_Release(req);
+                req = NULL;
+            }
         }
 
         IMFMediaType *cur = NULL;
-        UINT32 ch = 2, sr = 48000;
-        if (SUCCEEDED(IMFSourceReader_GetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, &cur)) && cur) {
-            IMFMediaType_GetUINT32(cur, &MF_MT_AUDIO_NUM_CHANNELS, &ch);
-            IMFMediaType_GetUINT32(cur, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr);
+        UINT32 ch = 0, sr = 0, bits = 0;
+        GUID subtype;
+        memset(&subtype, 0, sizeof(subtype));
+        int fmt_ok = 0;
+        if (SUCCEEDED(hr_fmt) &&
+            SUCCEEDED(IMFSourceReader_GetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, &cur)) && cur) {
+            HRESULT h1 = IMFMediaType_GetUINT32(cur, &MF_MT_AUDIO_NUM_CHANNELS, &ch);
+            HRESULT h2 = IMFMediaType_GetUINT32(cur, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr);
+            HRESULT h3 = IMFMediaType_GetUINT32(cur, &MF_MT_AUDIO_BITS_PER_SAMPLE, &bits);
+            HRESULT h4 = IMFMediaType_GetGUID(cur, &MF_MT_SUBTYPE, &subtype);
             IMFMediaType_Release(cur);
-        }
-        if (ch < 1) ch = 1;
-        if (sr < 8000 || sr > 384000) sr = 48000;
-        *out_sr = (int32_t)sr;
-
-        while (written + 2 <= max_floats) {
-            DWORD flags = 0;
-            IMFSample *samp = NULL;
-            HRESULT hr = IMFSourceReader_ReadSample(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, NULL, &flags, NULL, &samp);
-            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
-                if (samp) IMFSample_Release(samp);
-                break;
-            }
-            if (!samp) continue;
-            IMFMediaBuffer *mb = NULL;
-            if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(samp, &mb)) && mb) {
-                BYTE *ptr = NULL;
-                DWORD cb = 0;
-                if (SUCCEEDED(IMFMediaBuffer_Lock(mb, &ptr, NULL, &cb)) && ptr && cb >= 4) {
-                    const float *fp = (const float *)ptr;
-                    uint64_t frames = (uint64_t)cb / (sizeof(float) * (uint64_t)ch);
-                    for (uint64_t f = 0; f < frames && written + 2 <= max_floats; f++) {
-                        float l = fp[f * ch];
-                        float r = (ch == 1) ? l : fp[f * ch + 1];
-                        out_pcm[written++] = l;
-                        out_pcm[written++] = r;
-                    }
-                    IMFMediaBuffer_Unlock(mb);
+            if (SUCCEEDED(h1) && SUCCEEDED(h2) && SUCCEEDED(h3) && SUCCEEDED(h4)) {
+                int is_flt = IsEqualGUID(&subtype, &MFAudioFormat_Float) ? 1 : 0;
+                int is_pcm = IsEqualGUID(&subtype, &MFAudioFormat_PCM) ? 1 : 0;
+                if (sr >= 8000 && sr <= 384000 && ch >= 1 && ch <= 32 &&
+                    ((is_flt && bits == 32) || (is_pcm && (bits == 16 || bits == 24 || bits == 32)))) {
+                    fmt_ok = 1;
                 }
-                IMFMediaBuffer_Release(mb);
             }
-            IMFSample_Release(samp);
+        }
+
+        if (fmt_ok) {
+            int is_float = IsEqualGUID(&subtype, &MFAudioFormat_Float) ? 1 : 0;
+            uint32_t bps = bits / 8u;
+            uint32_t frame_bytes = bps * ch;
+            *out_sr = (int32_t)sr;
+
+            while (written + 2 <= cap_floats) {
+                DWORD flags = 0;
+                IMFSample *samp = NULL;
+                HRESULT hr = IMFSourceReader_ReadSample(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, NULL, &flags, NULL, &samp);
+                if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+                    if (samp) IMFSample_Release(samp);
+                    break;
+                }
+                if (!samp) continue;
+                IMFMediaBuffer *mb = NULL;
+                if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(samp, &mb)) && mb) {
+                    BYTE *ptr = NULL;
+                    DWORD cb = 0;
+                    if (SUCCEEDED(IMFMediaBuffer_Lock(mb, &ptr, NULL, &cb)) && ptr && cb >= frame_bytes && frame_bytes > 0) {
+                        uint64_t frames = (uint64_t)cb / (uint64_t)frame_bytes;
+                        for (uint64_t f = 0; f < frames && written + 2 <= cap_floats; f++) {
+                            const BYTE *fp = ptr + f * frame_bytes;
+                            float l = 0.0f, r = 0.0f;
+                            if (ch == 1) {
+                                l = r = mf_read_sample(fp, is_float, bits);
+                            } else if (ch == 2) {
+                                l = mf_read_sample(fp, is_float, bits);
+                                r = mf_read_sample(fp + bps, is_float, bits);
+                            } else if (ch == 4) {
+                                // Quadraphonic (FL, FR, RL, RR) downmix
+                                l = giga_clamp_f32((mf_read_sample(fp, is_float, bits) + mf_read_sample(fp + 2u * bps, is_float, bits) * 0.5f) * 0.7071f, -1.0f, 1.0f);
+                                r = giga_clamp_f32((mf_read_sample(fp + bps, is_float, bits) + mf_read_sample(fp + 3u * bps, is_float, bits) * 0.5f) * 0.7071f, -1.0f, 1.0f);
+                            } else {
+                                // Clean 5.1 / 7.1 surround downmix with headroom scaling
+                                l = mf_read_sample(fp, is_float, bits);
+                                r = mf_read_sample(fp + bps, is_float, bits);
+                                if (ch >= 3) {
+                                    float c = mf_read_sample(fp + 2u * bps, is_float, bits) * 0.7071f;
+                                    l += c;
+                                    r += c;
+                                }
+                                if (ch >= 6) {
+                                    l += mf_read_sample(fp + 4u * bps, is_float, bits) * 0.5f;
+                                    r += mf_read_sample(fp + 5u * bps, is_float, bits) * 0.5f;
+                                }
+                                if (ch >= 8) {
+                                    l += mf_read_sample(fp + 6u * bps, is_float, bits) * 0.5f;
+                                    r += mf_read_sample(fp + 7u * bps, is_float, bits) * 0.5f;
+                                }
+                                l = giga_clamp_f32(l * 0.7071f, -1.0f, 1.0f);
+                                r = giga_clamp_f32(r * 0.7071f, -1.0f, 1.0f);
+                            }
+                            out_pcm[written++] = l;
+                            out_pcm[written++] = r;
+                        }
+                        IMFMediaBuffer_Unlock(mb);
+                    }
+                    IMFMediaBuffer_Release(mb);
+                }
+                IMFSample_Release(samp);
+            }
         }
         IMFSourceReader_Release(reader);
     }
 
-    pMFShutdown();
+    g_pMFShutdown();
     if (SUCCEEDED(hr_com)) CoUninitialize();
     return (int32_t)written;
+}
+
+// =========================================================================
+// Installed Apps Registry Scanner, Elevated Driver Installer & Config Folder
+// =========================================================================
+#define GIGA_MAX_INSTALLED_APPS 512
+
+typedef struct {
+    wchar_t name[256];
+    wchar_t proc[128];
+    wchar_t proc_lower[128];
+    wchar_t exe[MAX_PATH];
+} InstalledAppEntry;
+
+static int read_reg_wstr(HKEY hkey, const wchar_t *val_name, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    out[0] = L'\0';
+    DWORD typ = 0;
+    DWORD cb = (DWORD)((cap - 1) * sizeof(wchar_t));
+    if (RegQueryValueExW(hkey, val_name, NULL, &typ, (LPBYTE)out, &cb) != ERROR_SUCCESS) return 0;
+    if (typ != REG_SZ && typ != REG_EXPAND_SZ) {
+        out[0] = L'\0';
+        return 0;
+    }
+    size_t n = cb / sizeof(wchar_t);
+    if (n >= cap) n = cap - 1;
+    out[n] = L'\0';
+    if (typ == REG_EXPAND_SZ && wcschr(out, L'%') != NULL) {
+        wchar_t exp[MAX_PATH * 2];
+        DWORD en = ExpandEnvironmentStringsW(out, exp, MAX_PATH * 2);
+        if (en > 0 && en < MAX_PATH * 2) {
+            copy_wstr(out, cap, exp);
+        }
+    }
+    return out[0] != L'\0';
+}
+
+static int ends_with_exe_ci(const wchar_t *s) {
+    if (!s) return 0;
+    size_t len = wcslen(s);
+    if (len < 4) return 0;
+    return _wcsicmp(s + len - 4, L".exe") == 0;
+}
+
+static int extract_exe_from_display_icon(const wchar_t *raw, wchar_t *out, size_t cap) {
+    if (!raw || !raw[0] || !out || cap == 0) return 0;
+    wchar_t tmp[MAX_PATH * 2];
+    copy_wstr(tmp, MAX_PATH * 2, raw);
+    // Strip trailing ,index (e.g. "C:\App\app.exe,0")
+    wchar_t *comma = wcschr(tmp, L',');
+    if (comma) *comma = L'\0';
+    // Trim leading whitespace and quotes
+    wchar_t *s = tmp;
+    while (*s == L' ' || *s == L'\t' || *s == L'"') s++;
+    size_t len = wcslen(s);
+    while (len > 0 && (s[len - 1] == L' ' || s[len - 1] == L'\t' || s[len - 1] == L'"')) {
+        s[--len] = L'\0';
+    }
+    if (!ends_with_exe_ci(s) || wcsistr_hit(s, L"unins")) return 0;
+    copy_wstr(out, cap, s);
+    return 1;
+}
+
+static int find_exe_in_install_location(const wchar_t *loc, wchar_t *out, size_t cap) {
+    if (!loc || !loc[0] || !out || cap == 0) return 0;
+    wchar_t dir[MAX_PATH];
+    copy_wstr(dir, MAX_PATH, loc);
+    // Trim whitespace / quotes / trailing slash
+    wchar_t *s = dir;
+    while (*s == L' ' || *s == L'\t' || *s == L'"') s++;
+    size_t len = wcslen(s);
+    while (len > 0 && (s[len - 1] == L' ' || s[len - 1] == L'\t' || s[len - 1] == L'"' || s[len - 1] == L'\\' || s[len - 1] == L'/')) {
+        s[--len] = L'\0';
+    }
+    if (len == 0) return 0;
+    wchar_t pattern[MAX_PATH + 16];
+    _snwprintf(pattern, MAX_PATH + 16, L"%ls\\*.exe", s);
+    pattern[MAX_PATH + 15] = L'\0';
+
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(pattern, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            ends_with_exe_ci(fd.cFileName) &&
+            !wcsistr_hit(fd.cFileName, L"unins") &&
+            !wcsistr_hit(fd.cFileName, L"setup") &&
+            !wcsistr_hit(fd.cFileName, L"crash") &&
+            !wcsistr_hit(fd.cFileName, L"update")) {
+            _snwprintf(out, cap, L"%ls\\%ls", s, fd.cFileName);
+            out[cap - 1] = L'\0';
+            found = 1;
+            break;
+        }
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+    return found;
+}
+
+static int cmp_installed_app(const void *a, const void *b) {
+    const InstalledAppEntry *ea = (const InstalledAppEntry *)a;
+    const InstalledAppEntry *eb = (const InstalledAppEntry *)b;
+    return _wcsicmp(ea->name, eb->name);
+}
+
+static void dev_json_append(char *buf, size_t *len, size_t cap, const char *s, size_t n) {
+    if (*len + n >= cap) return;
+    memcpy(buf + *len, s, n);
+    *len += n;
+    buf[*len] = '\0';
+}
+
+static void dev_json_escape_wide(char *buf, size_t *len, size_t cap, const wchar_t *ws) {
+    char tmp[1024];
+    tmp[0] = '\0';
+    if (ws && ws[0]) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, ws, -1, tmp, (int)sizeof(tmp) - 1, NULL, NULL);
+        if (n <= 0) tmp[0] = '\0';
+    }
+    dev_json_append(buf, len, cap, "\"", 1);
+    const unsigned char *p = (const unsigned char *)tmp;
+    while (*p) {
+        unsigned char c = *p++;
+        if (c == '"') dev_json_append(buf, len, cap, "\\\"", 2);
+        else if (c == '\\') dev_json_append(buf, len, cap, "\\\\", 2);
+        else if (c == '\n') dev_json_append(buf, len, cap, "\\n", 2);
+        else if (c == '\r') dev_json_append(buf, len, cap, "\\r", 2);
+        else if (c == '\t') dev_json_append(buf, len, cap, "\\t", 2);
+        else if (c < 0x20) {
+            char esc[8];
+            int k = snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
+            if (k > 0) dev_json_append(buf, len, cap, esc, (size_t)k);
+        } else {
+            char ch = (char)c;
+            dev_json_append(buf, len, cap, &ch, 1);
+        }
+    }
+    dev_json_append(buf, len, cap, "\"", 1);
+}
+
+int32_t giga_os_scan_installed_apps_json(uint8_t *out_buf, uint64_t out_cap) {
+    if (!out_buf || out_cap < 4) return -1;
+
+    InstalledAppEntry *apps = (InstalledAppEntry *)calloc(GIGA_MAX_INSTALLED_APPS, sizeof(InstalledAppEntry));
+    if (!apps) return -1;
+    int app_count = 0;
+
+    static const struct {
+        HKEY root;
+        const wchar_t *path;
+    } kRoots[3] = {
+        { HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall" },
+        { HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall" },
+        { HKEY_CURRENT_USER,  L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall" },
+    };
+
+    for (int ri = 0; ri < 3 && app_count < GIGA_MAX_INSTALLED_APPS; ri++) {
+        HKEY hkey = NULL;
+        if (RegOpenKeyExW(kRoots[ri].root, kRoots[ri].path, 0, KEY_READ, &hkey) != ERROR_SUCCESS) {
+            continue;
+        }
+        DWORD idx = 0;
+        wchar_t subname[256];
+        for (;;) {
+            DWORD sublen = 256;
+            if (RegEnumKeyExW(hkey, idx++, subname, &sublen, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) {
+                break;
+            }
+            if (app_count >= GIGA_MAX_INSTALLED_APPS) break;
+
+            HKEY sub = NULL;
+            if (RegOpenKeyExW(hkey, subname, 0, KEY_READ, &sub) != ERROR_SUCCESS) continue;
+
+            wchar_t disp[256] = {0};
+            wchar_t icon[MAX_PATH * 2] = {0};
+            wchar_t loc[MAX_PATH] = {0};
+            int has_disp = read_reg_wstr(sub, L"DisplayName", disp, 256);
+            int has_icon = has_disp ? read_reg_wstr(sub, L"DisplayIcon", icon, MAX_PATH * 2) : 0;
+            int has_loc  = (has_disp && !has_icon) ? read_reg_wstr(sub, L"InstallLocation", loc, MAX_PATH) : 0;
+            if (has_disp && has_icon) {
+                // Also grab InstallLocation as fallback if DisplayIcon isn't a valid .exe
+                read_reg_wstr(sub, L"InstallLocation", loc, MAX_PATH);
+                has_loc = (loc[0] != L'\0');
+            }
+            RegCloseKey(sub);
+
+            if (!has_disp) continue;
+
+            wchar_t exe[MAX_PATH] = {0};
+            int got_exe = 0;
+            if (has_icon) got_exe = extract_exe_from_display_icon(icon, exe, MAX_PATH);
+            if (!got_exe && has_loc) got_exe = find_exe_in_install_location(loc, exe, MAX_PATH);
+            if (!got_exe) continue;
+
+            const wchar_t *sl1 = wcsrchr(exe, L'\\');
+            const wchar_t *sl2 = wcsrchr(exe, L'/');
+            const wchar_t *sl = (sl1 && sl2) ? (sl1 > sl2 ? sl1 : sl2) : (sl1 ? sl1 : sl2);
+            const wchar_t *fname = sl ? (sl + 1) : exe;
+            if (!fname[0]) continue;
+
+            wchar_t plower[128];
+            copy_wstr_lower(plower, 128, fname);
+            int dup = 0;
+            for (int k = 0; k < app_count; k++) {
+                if (wcscmp(apps[k].proc_lower, plower) == 0) { dup = 1; break; }
+            }
+            if (dup) continue;
+
+            copy_wstr(apps[app_count].name, 256, disp);
+            copy_wstr(apps[app_count].proc, 128, fname);
+            copy_wstr(apps[app_count].proc_lower, 128, plower);
+            copy_wstr(apps[app_count].exe, MAX_PATH, exe);
+            app_count++;
+        }
+        RegCloseKey(hkey);
+    }
+
+    if (app_count > 1) {
+        qsort(apps, (size_t)app_count, sizeof(InstalledAppEntry), cmp_installed_app);
+    }
+
+    char *dst = (char *)out_buf;
+    size_t len = 0;
+    size_t cap = (size_t)out_cap;
+    dst[0] = '\0';
+    dev_json_append(dst, &len, cap, "[", 1);
+    for (int i = 0; i < app_count; i++) {
+        // Reserve room for closing ']' and NUL
+        size_t before = len;
+        if (i > 0) dev_json_append(dst, &len, cap, ",", 1);
+        dev_json_append(dst, &len, cap, "{\"Name\":", 8);
+        dev_json_escape_wide(dst, &len, cap, apps[i].name);
+        dev_json_append(dst, &len, cap, ",\"ProcessName\":", 15);
+        dev_json_escape_wide(dst, &len, cap, apps[i].proc);
+        dev_json_append(dst, &len, cap, ",\"ExePath\":", 11);
+        dev_json_escape_wide(dst, &len, cap, apps[i].exe);
+        dev_json_append(dst, &len, cap, "}", 1);
+        if (len + 2 >= cap) {
+            len = before;
+            dst[len] = '\0';
+            break;
+        }
+    }
+    dev_json_append(dst, &len, cap, "]", 1);
+    free(apps);
+    return (int32_t)len;
+}
+
+int32_t giga_os_install_usb_driver_elevated(void) {
+    wchar_t exe_dir[MAX_PATH] = {0};
+    if (GetModuleFileNameW(NULL, exe_dir, MAX_PATH) == 0) return 0;
+    wchar_t *slash = wcsrchr(exe_dir, L'\\');
+    if (slash) *slash = L'\0';
+
+    wchar_t candidates[4][MAX_PATH * 2];
+    _snwprintf(candidates[0], MAX_PATH * 2, L"%ls\\driver\\install_usb_mic_driver.cmd", exe_dir);
+    _snwprintf(candidates[1], MAX_PATH * 2, L"%ls\\..\\installer\\install_usb_mic_driver.cmd", exe_dir);
+    _snwprintf(candidates[2], MAX_PATH * 2, L"%ls\\install_usb_mic_driver.cmd", exe_dir);
+    _snwprintf(candidates[3], MAX_PATH * 2, L"%ls\\..\\..\\..\\installer\\stage\\driver\\install_usb_mic_driver.cmd", exe_dir);
+
+    const wchar_t *script_path = NULL;
+    for (int i = 0; i < 4; i++) {
+        candidates[i][MAX_PATH * 2 - 1] = L'\0';
+        DWORD attr = GetFileAttributesW(candidates[i]);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            script_path = candidates[i];
+            break;
+        }
+    }
+    if (!script_path) return 0;
+
+    wchar_t work_dir[MAX_PATH * 2];
+    copy_wstr(work_dir, MAX_PATH * 2, script_path);
+    wchar_t *ws = wcsrchr(work_dir, L'\\');
+    if (ws) *ws = L'\0';
+
+    wchar_t params[MAX_PATH * 2 + 32];
+    _snwprintf(params, MAX_PATH * 2 + 32, L"/d /c call \"%ls\"", script_path);
+    params[MAX_PATH * 2 + 31] = L'\0';
+
+    SHELLEXECUTEINFOW sei;
+    memset(&sei, 0, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = L"cmd.exe";
+    sei.lpParameters = params;
+    sei.lpDirectory = work_dir;
+    sei.nShow = SW_HIDE;
+
+    if (!ShellExecuteExW(&sei)) return 0;
+    int32_t ok = 0;
+    if (sei.hProcess) {
+        DWORD w = WaitForSingleObject(sei.hProcess, 90000);
+        DWORD exit_code = 1;
+        if (w == WAIT_OBJECT_0 && GetExitCodeProcess(sei.hProcess, &exit_code) && exit_code == 0) {
+            ok = 1;
+        }
+        CloseHandle(sei.hProcess);
+    }
+    return ok;
+}
+
+int32_t giga_os_open_config_folder(void) {
+    wchar_t appdata[MAX_PATH] = {0};
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
+    wchar_t dir[MAX_PATH + 64];
+    if (n > 0 && n < MAX_PATH) {
+        _snwprintf(dir, MAX_PATH + 64, L"%ls\\BettterSoundSystem", appdata);
+    } else {
+        copy_wstr(dir, MAX_PATH + 64, L".\\BettterSoundSystem");
+    }
+    dir[MAX_PATH + 63] = L'\0';
+    CreateDirectoryW(dir, NULL);
+    HINSTANCE res = ShellExecuteW(NULL, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
+    return ((INT_PTR)res > 32) ? 1 : 0;
 }

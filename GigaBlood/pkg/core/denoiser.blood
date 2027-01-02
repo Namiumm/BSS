@@ -181,6 +181,8 @@ pub struct VoiceDenoiser {
     pub prev_clean_mag2: Vec<f32>
     pub frame_count: u64
     pub speech_prob: f32
+    pub xlr_w_l: f32
+    pub xlr_w_r: f32
     // Resamplers & scratch for non-48 kHz sample rates
     pub need_resample: bool
     pub rs_in: ResamplerState
@@ -219,6 +221,8 @@ pub fn denoiser_new() -> VoiceDenoiser {
         prev_clean_mag2: Vec.filled<f32>(DN_BINS, 0.0),
         frame_count: 0,
         speech_prob: 0.0,
+        xlr_w_l: 0.5,
+        xlr_w_r: 0.5,
         need_resample: false,
         rs_in: ResamplerState {},
         rs_out: ResamplerState {},
@@ -247,6 +251,8 @@ pub fn denoiser_reset(mut dn: VoiceDenoiser) {
     }
     dn.frame_count = 0
     dn.speech_prob = 0.0
+    dn.xlr_w_l = 0.5
+    dn.xlr_w_r = 0.5
     if dn.need_resample {
         resampler_reset(mut dn.rs_in, dn.sample_rate.to_f64(), 48000.0)
         resampler_reset(mut dn.rs_out, 48000.0, dn.sample_rate.to_f64())
@@ -421,18 +427,18 @@ priv fn denoiser_process_48k(mut dn: VoiceDenoiser, mut buf: [f32], frames: u64,
     }
     let use_l_only = dn.prefer_mono && pk_l > 1.0e-5 && pk_r < pk_l * 0.02
     let use_r_only = dn.prefer_mono && pk_r > 1.0e-5 && pk_l < pk_r * 0.02
+    let tgt_wl: f32 = if use_l_only { 1.0 } else if use_r_only { 0.0 } else { 0.5 }
+    let tgt_wr: f32 = if use_l_only { 0.0 } else if use_r_only { 1.0 } else { 0.5 }
+    let wl = dn.xlr_w_l
+    let wr = dn.xlr_w_r
 
     let mask: u64 = 1023
     for i in 0u64..n {
         let l = buf[i * 2]
         let r = buf[i * 2 + 1]
-        let m = if use_l_only {
-            l
-        } else if use_r_only {
-            r
-        } else {
-            0.5 * (l + r)
-        }
+        wl = wl + (tgt_wl - wl) * 0.005
+        wr = wr + (tgt_wr - wr) * 0.005
+        let m = l * wl + r * wr
         dn.in_fifo_l[dn.in_fill] = m
         dn.in_fill += 1
         if dn.in_fill >= DN_FFT_SIZE {
@@ -458,6 +464,8 @@ priv fn denoiser_process_48k(mut dn: VoiceDenoiser, mut buf: [f32], frames: u64,
             }
         }
     }
+    dn.xlr_w_l = wl
+    dn.xlr_w_r = wr
 }
 
 /// Processes interleaved stereo buffer in-place at any sample rate (`@budget(max_heap_allocs: 0)`).

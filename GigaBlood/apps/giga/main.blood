@@ -42,19 +42,17 @@ priv fn pct_str(v: f32) -> str {
     "$p%"
 }
 
-priv fn load_or_default_config() -> (giga_model.MixerConfig, str) needs { std.sys.Env, std.sys.Fs, giga_bridge.NativeWin } {
+priv fn load_or_default_config() -> (giga_model.MixerConfig, str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, giga_bridge.NativeWin } {
     let path = giga_model.default_config_path()
-    let loaded: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(path)
+    let ts_tag = std.sys.Clock.now() / 1_000_000_000u64
+    let loaded = giga_model.load_config_or_backup_corrupt(path, ts_tag)
     if loaded is .Some(cfg) {
         return (cfg, path)
     }
     let devs = giga_bridge.enum_devices()
-    let def_render = ""
+    let def_render = pick_best_render_fallback(devs, [])
     let def_mic = ""
     for i in 0u64..devs.len() {
-        if !devs[i].is_capture && devs[i].is_default && !devs[i].is_virtual && def_render.is_empty() {
-            def_render = devs[i].id.clone()
-        }
         if devs[i].is_capture && devs[i].is_default && !devs[i].is_virtual && def_mic.is_empty() {
             def_mic = devs[i].id.clone()
         }
@@ -64,46 +62,133 @@ priv fn load_or_default_config() -> (giga_model.MixerConfig, str) needs { std.sy
     (cfg, path)
 }
 
+priv fn score_render_fallback(d: giga_model.AudioDeviceInfo) -> i32 {
+    if d.is_capture || d.is_virtual { return -1000 }
+    let low = std.text.ascii_lower_str(d.name)
+    let score: i32 = 0
+    if d.is_default { score += 15 }
+    if low.contains("headphone") || low.contains("headset") || low.contains("earphone") || low.contains("airpod") || low.contains("wh-1000") || low.contains("wf-1000") {
+        score += 60
+    } else if low.contains("speaker") || low.contains("usb") || low.contains("dac") || low.contains("realtek") {
+        score += 30
+    }
+    if low.contains("nvidia") || low.contains("amd high definition") || low.contains("intel(r) display") || low.contains("hdmi") || low.contains("displayport") || low.contains("monitor") {
+        score -= 80
+    }
+    if low.contains("steam streaming") || low.contains("oculus") || low.contains("virtual") || low.contains("vb-audio") || low.contains("bss") {
+        score -= 200
+    }
+    score
+}
+
+priv fn pick_best_render_fallback(devs: Vec<giga_model.AudioDeviceInfo>, hidden_ids: [str]) -> str {
+    let best_id = ""
+    let best_score: i32 = -9999
+    for i in 0u64..devs.len() {
+        if devs[i].is_capture || devs[i].is_virtual { continue }
+        let is_hidden = for hi in 0u64..hidden_ids.len() {
+            if std.text.eq_ignore_ascii_case(hidden_ids[hi], devs[i].id) { break true }
+        } else { false }
+        if is_hidden { continue }
+        let sc = score_render_fallback(devs[i])
+        if sc > best_score {
+            best_score = sc
+            best_id = devs[i].id.clone()
+        }
+    }
+    best_id
+}
+
+priv fn sync_monitor_mix_output(mut cfg: giga_model.MixerConfig, old_mon: str, new_mon: str) {
+    if new_mon.is_empty() { return }
+    for mi in 0u64..cfg.mixes.len() {
+        if cfg.mixes[mi].id == cfg.monitor_mix_id {
+            let m = cfg.mixes[mi].clone()
+            let replaced = false
+            for oi in 0u64..m.output_device_ids.len() {
+                if !old_mon.is_empty() && std.text.eq_ignore_ascii_case(m.output_device_ids[oi], old_mon) {
+                    m.output_device_ids[oi] = new_mon.clone()
+                    replaced = true
+                }
+            }
+            if !replaced && m.output_device_ids.is_empty() {
+                m.output_device_ids = [new_mon.clone()]
+            }
+            cfg.mixes[mi] = m
+            break
+        }
+    }
+}
+
 priv fn heal_config_devices(mut cfg: giga_model.MixerConfig, devs: Vec<giga_model.AudioDeviceInfo>) -> bool {
     let changed = false
     let render_ids = Vec.new<str>()
-    let fallback_render = ""
     let fallback_mic = ""
 
     for i in 0u64..devs.len() {
         if !devs[i].is_capture {
             render_ids.push(devs[i].id.clone())
-            if !devs[i].is_virtual && (fallback_render.is_empty() || devs[i].is_default) {
-                fallback_render = devs[i].id.clone()
-            }
         } else if !devs[i].is_virtual && (fallback_mic.is_empty() || devs[i].is_default) {
             fallback_mic = devs[i].id.clone()
+        }
+    }
+
+    let fallback_render = pick_best_render_fallback(devs, cfg.settings.hidden_output_device_ids)
+
+    // Seed PreferredMonitorDeviceId once if empty and current monitor device is a real physical output
+    if cfg.preferred_monitor_device_id.is_empty() && !cfg.monitor_device_id.is_empty() {
+        for i in 0u64..devs.len() {
+            if !devs[i].is_capture && !devs[i].is_virtual && std.text.eq_ignore_ascii_case(devs[i].id, cfg.monitor_device_id) {
+                cfg.preferred_monitor_device_id = cfg.monitor_device_id.clone()
+                changed = true
+                break
+            }
         }
     }
 
     let sw = giga_model.resolve_smart_switch(cfg, render_ids)
     if sw is .Some(best_dev) {
         if !std.text.eq_ignore_ascii_case(cfg.monitor_device_id, best_dev) {
+            let old_mon = cfg.monitor_device_id.clone()
             cfg.monitor_device_id = best_dev.clone()
-            for mi in 0u64..cfg.mixes.len() {
-                if cfg.mixes[mi].id == cfg.monitor_mix_id {
-                    let m = cfg.mixes[mi].clone()
-                    m.output_device_ids = [best_dev.clone()]
-                    cfg.mixes[mi] = m
-                }
-            }
+            sync_monitor_mix_output(mut cfg, old_mon, best_dev)
             changed = true
         }
     } else {
-        let mon_alive = false
-        for i in 0u64..render_ids.len() {
-            if std.text.eq_ignore_ascii_case(render_ids[i], cfg.monitor_device_id) {
-                mon_alive = true
+        // Bluetooth / Wireless PreferredMonitorDeviceId auto-restore:
+        // If user's preferred monitor device is connected right now, restore it immediately!
+        let pref_alive = false
+        let pref_exact = ""
+        if !cfg.preferred_monitor_device_id.is_empty() {
+            for i in 0u64..render_ids.len() {
+                if std.text.eq_ignore_ascii_case(render_ids[i], cfg.preferred_monitor_device_id) {
+                    pref_alive = true
+                    pref_exact = render_ids[i].clone()
+                    break
+                }
             }
         }
-        if !mon_alive && !fallback_render.is_empty() {
-            cfg.monitor_device_id = fallback_render.clone()
-            changed = true
+        if pref_alive {
+            if !std.text.eq_ignore_ascii_case(cfg.monitor_device_id, pref_exact) {
+                let old_mon = cfg.monitor_device_id.clone()
+                cfg.monitor_device_id = pref_exact.clone()
+                sync_monitor_mix_output(mut cfg, old_mon, pref_exact)
+                changed = true
+            }
+        } else {
+            // Preferred device is offline (e.g. BT headphones powering up):
+            // temporarily fall back to best physical device WITHOUT overwriting preferred_monitor_device_id!
+            let mon_alive = for i in 0u64..render_ids.len() {
+                if std.text.eq_ignore_ascii_case(render_ids[i], cfg.monitor_device_id) {
+                    break true
+                }
+            } else { false }
+            if !mon_alive && !fallback_render.is_empty() {
+                let old_mon = cfg.monitor_device_id.clone()
+                cfg.monitor_device_id = fallback_render.clone()
+                sync_monitor_mix_output(mut cfg, old_mon, fallback_render)
+                changed = true
+            }
         }
     }
 
@@ -214,54 +299,79 @@ priv fn execute_hotkey(
     false
 }
 
+priv fn send_reply_msg(ok: bool, code: i32, msg: str) needs { giga_bridge.NativeWin } {
+    let rep = giga_model.IpcReply { ok, code, message: msg.clone() }
+    let _ = giga_bridge.ipc_send_raw(std.json.encode<giga_model.IpcReply>(rep))
+}
+
+priv fn collect_usb_endpoints_json(cfg: giga_model.MixerConfig) -> str needs { giga_bridge.NativeWin } {
+    let out = Vec.new<giga_model.UsbEndpointInfo>()
+    for ci in 0u64..cfg.channels.len() {
+        let ch = cfg.channels[ci]
+        if giga_bridge.channel_uses_virtual_playback(ch.source_type) {
+            let ep = giga_bridge.usb_ch_get_endpoint(ch.id)
+            out.push(giga_model.UsbEndpointInfo { id: ch.id, kind: "channel", name: ch.name.clone(), endpoint_id: ep })
+        }
+    }
+    for mi in 0u64..cfg.mixes.len() {
+        let m = cfg.mixes[mi]
+        if m.use_usb_virtual_mic {
+            let ep = giga_bridge.usb_mic_get_endpoint(m.id)
+            out.push(giga_model.UsbEndpointInfo { id: m.id, kind: "mix", name: m.name.clone(), endpoint_id: ep })
+        }
+    }
+    std.json.encode<Vec<giga_model.UsbEndpointInfo>>(out)
+}
+
 /// Dispatches an IPC request and replies immediately.
-/// Returns `(want_stop, cfg_mutated)` so disk saves are debounced off the IPC hot path!
+/// Returns `(want_stop, cfg_mutated, want_restart)` so disk saves are debounced off the IPC hot path!
 priv fn dispatch_ipc_fast(
     req: giga_model.IpcEnvelope,
     mut cfg: giga_model.MixerConfig,
     cfg_path: str,
     mut bindings: Vec<giga_model.HotkeyBinding>,
+    mut wf_cache: Map<i32, giga_model.PadWaveformInfo>,
     mut scratch: [u8],
     cmd_sink: std.sync.Channel<AudioCmd>,
-) -> (bool, bool) needs { std.sys.Fs, giga_bridge.NativeWin } {
+) -> (bool, bool, bool) needs { std.sys.Fs, giga_bridge.NativeWin } {
     match req.op {
         "live_snapshot" => {
             let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_LIVE_SNAPSHOT, mut scratch)
-            (false, false)
+            (false, false, false)
         }
         "live_snapshot_full" => {
             let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_LIVE_SNAPSHOT_FULL, mut scratch)
-            (false, false)
+            (false, false, false)
         }
         "ping" | "status" | "telemetry" => {
             let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_STATUS, mut scratch)
-            (false, false)
+            (false, false, false)
         }
         "devices" => {
             let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_DEVICES, mut scratch)
-            (false, false)
+            (false, false, false)
         }
         "sessions" => {
             let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_SESSIONS, mut scratch)
-            (false, false)
+            (false, false, false)
         }
         "channel_meters" => {
             let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_CH_METERS, mut scratch)
-            (false, false)
+            (false, false, false)
         }
         "mix_meters" => {
             let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_MIX_METERS, mut scratch)
-            (false, false)
+            (false, false, false)
         }
         "pad_states" => {
             let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_PAD_STATES, mut scratch)
-            (false, false)
+            (false, false, false)
         }
         "spectrum" => {
             let bins = if req.id_b > 0 { req.id_b.to_u64() } else { 64u64 }
             let reply = giga_model.IpcReply { ok: true, spectrum: giga_bridge.get_spectrum(req.id_a, bins) }
             let _ = giga_bridge.ipc_send_raw(std.json.encode<giga_model.IpcReply>(reply))
-            (false, false)
+            (false, false, false)
         }
         "channel_set_volume" => {
             send_audio_cmd(cmd_sink, AudioCmd.SetChannelVol { ch_id: req.id_a, vol: req.val_f, muted: req.flag })
@@ -273,8 +383,9 @@ priv fn dispatch_ipc_fast(
                     cfg.channels[i] = ch
                 }
             }
+            sync_direct_session_volumes(cfg)
             let _ = giga_bridge.ipc_send_raw("{\"ok\":true,\"code\":0}")
-            (false, true)
+            (false, true, false)
         }
         "matrix_set_cell" => {
             let routed = req.text_a != "0"
@@ -287,8 +398,9 @@ priv fn dispatch_ipc_fast(
             }
             send_audio_cmd(cmd_sink, AudioCmd.SetCell { cell })
             giga_model.upsert_cell(mut cfg, cell)
+            sync_direct_session_volumes(cfg)
             let _ = giga_bridge.ipc_send_raw("{\"ok\":true,\"code\":0}")
-            (false, true)
+            (false, true, false)
         }
         "mix_upsert" => {
             let outs_vec = if req.text_a.is_empty() {
@@ -311,7 +423,7 @@ priv fn dispatch_ipc_fast(
                 }
             }
             let _ = giga_bridge.ipc_send_raw(if rc >= 0 { "{\"ok\":true,\"code\":0}" } else { "{\"ok\":false,\"code\":-1}" })
-            (false, true)
+            (false, true, false)
         }
         "channel_set_dsp" => {
             let dec_dsp: Option<giga_model.DspConfigModel> = try std.json.decode<giga_model.DspConfigModel>(req.text_a)
@@ -325,61 +437,306 @@ priv fn dispatch_ipc_fast(
                     }
                 }
                 let _ = giga_bridge.ipc_send_raw("{\"ok\":true,\"code\":0}")
-                (false, true)
+                (false, true, false)
             } else {
                 let _ = giga_bridge.ipc_send_raw("{\"ok\":false,\"message\":\"invalid dsp json\"}")
-                (false, false)
+                (false, false, false)
             }
         }
         "set_monitor" => {
-            let dev = if req.text_a.is_empty() { cfg.monitor_device_id.clone() } else { req.text_a.clone() }
+            let explicit_dev = !req.text_a.is_empty()
+            let dev = if explicit_dev { req.text_a.clone() } else { cfg.monitor_device_id.clone() }
+            let old_mon = cfg.monitor_device_id.clone()
             let rc = giga_bridge.push_monitor(req.id_a, dev, req.val_f, req.flag)
             send_audio_cmd(cmd_sink, AudioCmd.SetMonitor { mix_id: req.id_a, vol: req.val_f, muted: req.flag })
             cfg.monitor_mix_id = req.id_a
-            cfg.monitor_device_id = dev
+            cfg.monitor_device_id = dev.clone()
+            if explicit_dev {
+                cfg.preferred_monitor_device_id = dev.clone()
+                sync_monitor_mix_output(mut cfg, old_mon, dev.clone())
+                for mi in 0u64..cfg.mixes.len() {
+                    if cfg.mixes[mi].id == cfg.monitor_mix_id {
+                        let _ = giga_bridge.push_mix(cfg.mixes[mi])
+                    }
+                }
+            }
             cfg.monitor_volume = req.val_f
             cfg.monitor_muted = req.flag
+            sync_direct_session_volumes(cfg)
             let _ = giga_bridge.ipc_send_raw(if rc >= 0 { "{\"ok\":true,\"code\":0}" } else { "{\"ok\":false,\"code\":-1}" })
-            (false, true)
+            (false, true, false)
         }
         "sound_trigger" => {
             send_audio_cmd(cmd_sink, AudioCmd.SoundTrigger { pad_id: req.id_a })
             let _ = giga_bridge.ipc_send_raw("{\"ok\":true,\"code\":0}")
-            (false, false)
+            (false, false, false)
         }
         "sound_stop" => {
             send_audio_cmd(cmd_sink, AudioCmd.SoundStop { pad_id: req.id_a })
             let _ = giga_bridge.ipc_send_raw("{\"ok\":true,\"code\":0}")
-            (false, false)
+            (false, false, false)
         }
         "sound_stop_all" => {
             send_audio_cmd(cmd_sink, AudioCmd.SoundStopAll)
             let _ = giga_bridge.ipc_send_raw("{\"ok\":true,\"code\":0}")
-            (false, false)
+            (false, false, false)
+        }
+        "pad_load" => {
+            let found = for i in 0u64..cfg.sound_pads.len() {
+                if cfg.sound_pads[i].id == req.id_a {
+                    load_soundboard_pad_to_blood(cmd_sink, cfg.sound_pads[i], mut wf_cache)
+                    break true
+                }
+            } else { false }
+            if !found {
+                let fresh_opt: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(cfg_path)
+                if fresh_opt is .Some(fresh) {
+                    found = for i in 0u64..fresh.sound_pads.len() {
+                        if fresh.sound_pads[i].id == req.id_a {
+                            load_soundboard_pad_to_blood(cmd_sink, fresh.sound_pads[i], mut wf_cache)
+                            break true
+                        }
+                    } else { false }
+                }
+            }
+            send_reply_msg(found, if found { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "pad_unload" => {
+            send_audio_cmd(cmd_sink, AudioCmd.UnloadPad { pad_id: req.id_a })
+            let _ = wf_cache.remove(req.id_a)
+            let _ = giga_bridge.ipc_send_raw("{\"ok\":true,\"code\":0}")
+            (false, false, false)
+        }
+        "pad_waveform" => {
+            let wf_opt = wf_cache.lookup(req.id_a)
+            if wf_opt is .Some(wf) {
+                send_reply_msg(true, 0, std.json.encode<giga_model.PadWaveformInfo>(wf))
+            } else {
+                // Lazy decode if pad exists in cfg
+                let got = for i in 0u64..cfg.sound_pads.len() {
+                    if cfg.sound_pads[i].id == req.id_a && !cfg.sound_pads[i].file_path.is_empty() {
+                        load_soundboard_pad_to_blood(cmd_sink, cfg.sound_pads[i], mut wf_cache)
+                        break true
+                    }
+                } else { false }
+                if got {
+                    let wf2 = wf_cache.lookup(req.id_a)
+                    if wf2 is .Some(w) {
+                        send_reply_msg(true, 0, std.json.encode<giga_model.PadWaveformInfo>(w))
+                    } else {
+                        send_reply_msg(false, -1, "")
+                    }
+                } else {
+                    send_reply_msg(false, -1, "")
+                }
+            }
+            (false, false, false)
+        }
+        "vst3_scan" => {
+            let dirs = if req.text_a.is_empty() { cfg.settings.extra_vst3_dirs.clone() } else { req.text_a.clone() }
+            let json = giga_bridge.scan_vst3_json(dirs)
+            send_reply_msg(true, 0, json)
+            (false, false, false)
+        }
+        "vst3_add" => {
+            let sr = if cfg.settings.sample_rate >= 8000 { cfg.settings.sample_rate } else { 48000 }
+            let bf = if cfg.settings.buffer_frames >= 64 { cfg.settings.buffer_frames } else { 96 }
+            let ok = giga_bridge.vst3_add_slot(req.id_a, req.id_b, req.text_a, req.text_b, sr, bf)
+            send_reply_msg(ok, if ok { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "vst3_remove" => {
+            let ok = giga_bridge.NativeWin.os_vst3_remove(req.id_a, req.id_b) != 0
+            send_reply_msg(ok, if ok { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "vst3_bypass" => {
+            let ok = giga_bridge.NativeWin.os_vst3_set_bypass(req.id_a, req.id_b, if req.flag { 1 } else { 0 }) != 0
+            send_reply_msg(ok, if ok { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "vst3_editor" => {
+            let title = if req.text_a.is_empty() { "VST3 Plugin Editor" } else { req.text_a }
+            let ok = giga_bridge.vst3_open_editor(req.id_a, req.id_b, title)
+            send_reply_msg(ok, if ok { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "vst3_close_editor" => {
+            let b64 = giga_bridge.vst3_get_state_b64(req.id_a, req.id_b)
+            let _ = giga_bridge.NativeWin.os_vst3_close_editor(req.id_a, req.id_b)
+            if !b64.is_empty() {
+                for ci in 0u64..cfg.channels.len() {
+                    if cfg.channels[ci].id == req.id_a {
+                        let ch = cfg.channels[ci].clone()
+                        for vi in 0u64..ch.vst_slots.len() {
+                            if ch.vst_slots[vi].slot_index == req.id_b {
+                                let s = ch.vst_slots[vi].clone()
+                                s.state_b64 = b64.clone()
+                                ch.vst_slots[vi] = s
+                            }
+                        }
+                        cfg.channels[ci] = ch
+                        break
+                    }
+                }
+            }
+            send_reply_msg(true, 0, b64)
+            (false, !b64.is_empty(), false)
+        }
+        "vst3_get_state" => {
+            let b64 = giga_bridge.vst3_get_state_b64(req.id_a, req.id_b)
+            send_reply_msg(!b64.is_empty(), if !b64.is_empty() { 0 } else { -1 }, b64)
+            (false, false, false)
+        }
+        "vst3_reorder" => {
+            let slot_b = req.val_f.to_i32()
+            let ok = giga_bridge.NativeWin.os_vst3_reorder(req.id_a, req.id_b, slot_b) != 0
+            send_reply_msg(ok, if ok { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "installed_apps" => {
+            let json = giga_bridge.scan_installed_apps_json()
+            send_reply_msg(true, 0, json)
+            (false, false, false)
+        }
+        "sidetone_get" => {
+            let dev = if req.text_a.is_empty() { cfg.monitor_device_id.clone() } else { req.text_a.clone() }
+            let st = giga_bridge.get_sidetone_state(dev)
+            send_reply_msg(st >= 0, st, "")
+            (false, false, false)
+        }
+        "sidetone_set" => {
+            let dev = if req.text_a.is_empty() { cfg.monitor_device_id.clone() } else { req.text_a.clone() }
+            let ok = giga_bridge.set_sidetone_muted(dev, req.flag)
+            send_reply_msg(ok, if ok { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "driver_install" => {
+            let ok = giga_bridge.NativeWin.eng_install_usb_driver_elevated() != 0
+            send_reply_msg(ok, if ok { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "rebrand_all" => {
+            for ci in 0u64..cfg.channels.len() {
+                if giga_bridge.channel_uses_virtual_playback(cfg.channels[ci].source_type) {
+                    let _ = giga_bridge.usb_ch_rename(cfg.channels[ci].id, cfg.channels[ci].name)
+                }
+            }
+            for mi in 0u64..cfg.mixes.len() {
+                if cfg.mixes[mi].use_usb_virtual_mic {
+                    let _ = giga_bridge.usb_mic_rename(cfg.mixes[mi].id, cfg.mixes[mi].name)
+                }
+            }
+            send_reply_msg(true, 0, "rebranded")
+            (false, false, false)
+        }
+        "usb_rename" => {
+            let ok = if req.flag {
+                giga_bridge.usb_mic_rename(req.id_a, req.text_a)
+            } else {
+                giga_bridge.usb_ch_rename(req.id_a, req.text_a)
+            }
+            send_reply_msg(ok, if ok { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "usb_endpoints" => {
+            let json = collect_usb_endpoints_json(cfg)
+            send_reply_msg(true, 0, json)
+            (false, false, false)
+        }
+        "failed_hotkeys" => {
+            let json = giga_bridge.get_failed_hotkeys_json()
+            send_reply_msg(true, 0, json)
+            (false, false, false)
+        }
+        "open_config_folder" => {
+            let ok = giga_bridge.NativeWin.eng_open_config_folder() != 0
+            send_reply_msg(ok, if ok { 0 } else { -1 }, "")
+            (false, false, false)
+        }
+        "monitor_status" => {
+            let mon_ok = giga_bridge.NativeWin.eng_render_monitor_ok()
+            let pol_ok = giga_bridge.NativeWin.eng_test_policy_config()
+            send_reply_msg(mon_ok != 0, mon_ok, if pol_ok != 0 { "1" } else { "0" })
+            (false, false, false)
+        }
+        "profile_export" => {
+            if req.text_a.is_empty() {
+                send_reply_msg(false, -1, "empty path")
+            } else {
+                let ok = save_config_ok(cfg, req.text_a)
+                send_reply_msg(ok, if ok { 0 } else { -1 }, if ok { "exported" } else { "export failed" })
+            }
+            (false, false, false)
+        }
+        "profile_import" => {
+            if req.text_a.is_empty() {
+                send_reply_msg(false, -1, "empty path")
+                (false, false, false)
+            } else {
+                let imp_opt: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(req.text_a)
+                if imp_opt is .Some(imp) {
+                    let need_restart = imp.settings.sample_rate != cfg.settings.sample_rate
+                        || imp.settings.buffer_frames != cfg.settings.buffer_frames
+                    cfg = imp
+                    try_save(cfg, cfg_path)
+                    if !need_restart {
+                        giga_bridge.push_all_routing(cfg)
+                        giga_bridge.sync_secondary_assets(cfg)
+                        sync_vst3_plugins(cfg)
+                        sync_direct_session_volumes(cfg)
+                        send_audio_cmd(cmd_sink, AudioCmd.SyncConfig { cfg: cfg.clone() })
+                        sync_soundboard_pads_blood(cmd_sink, cfg, mut wf_cache)
+                    }
+                    bindings = giga_model.collect_hotkey_bindings(cfg)
+                    giga_bridge.register_hotkeys(bindings)
+                    send_reply_msg(true, 0, "imported")
+                    (false, false, need_restart)
+                } else {
+                    send_reply_msg(false, -1, "invalid profile json")
+                    (false, false, false)
+                }
+            }
+        }
+        "restart_engine" => {
+            let fresh_opt: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(cfg_path)
+            if fresh_opt is .Some(fresh) {
+                cfg = fresh
+            }
+            send_reply_msg(true, 0, "restarting")
+            (false, false, true)
         }
         "reload" => {
             let fresh_opt: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(cfg_path)
             if fresh_opt is .Some(fresh) {
+                let need_restart = fresh.settings.sample_rate != cfg.settings.sample_rate
+                    || fresh.settings.buffer_frames != cfg.settings.buffer_frames
                 cfg = fresh
-                giga_bridge.push_all_routing(cfg)
-                send_audio_cmd(cmd_sink, AudioCmd.SyncConfig { cfg: cfg.clone() })
-                sync_soundboard_pads_blood(cmd_sink, cfg)
+                if !need_restart {
+                    giga_bridge.push_all_routing(cfg)
+                    giga_bridge.sync_secondary_assets(cfg)
+                    sync_vst3_plugins(cfg)
+                    sync_direct_session_volumes(cfg)
+                    send_audio_cmd(cmd_sink, AudioCmd.SyncConfig { cfg: cfg.clone() })
+                    sync_soundboard_pads_blood(cmd_sink, cfg, mut wf_cache)
+                }
                 bindings = giga_model.collect_hotkey_bindings(cfg)
                 giga_bridge.register_hotkeys(bindings)
                 let _ = giga_bridge.ipc_send_raw("{\"ok\":true,\"message\":\"reloaded\"}")
-                (false, false)
+                (false, false, need_restart)
             } else {
                 let _ = giga_bridge.ipc_send_raw("{\"ok\":false,\"message\":\"failed to parse config.json\"}")
-                (false, false)
+                (false, false, false)
             }
         }
         "shutdown" => {
             let _ = giga_bridge.ipc_send_raw("{\"ok\":true,\"message\":\"shutting down\"}")
-            (true, false)
+            (true, false, false)
         }
         _ => {
             let _ = giga_bridge.ipc_send_raw("{\"ok\":false,\"message\":\"unknown op\"}")
-            (false, false)
+            (false, false, false)
         }
     }
 }
@@ -490,44 +847,53 @@ priv fn try_handle_binary_ctrl_ipc(
 }
 
 /// Zero-re-encode dual-protocol IPC handler (modern Blood `IpcEnvelope` + legacy `GigaDeck` Stream Deck).
-/// Returns `(want_stop, cfg_mutated)`.
+/// Returns `(want_stop, cfg_mutated, want_restart)`.
 priv fn handle_raw_ipc(
     raw: str,
     mut cfg: giga_model.MixerConfig,
     cfg_path: str,
     mut bindings: Vec<giga_model.HotkeyBinding>,
+    mut wf_cache: Map<i32, giga_model.PadWaveformInfo>,
     mut scratch: [u8],
     cmd_sink: std.sync.Channel<AudioCmd>,
-) -> (bool, bool) needs { std.sys.Fs, giga_bridge.NativeWin } {
+) -> (bool, bool, bool) needs { std.sys.Fs, giga_bridge.NativeWin } {
     let trimmed = std.text.trim(raw)
 
     // 1. Zero-re-encode legacy string requests from GigaDeck
     if trimmed == "\"EnumDevices\"" {
         let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_LEGACY_DEVICES, mut scratch)
-        return (false, false)
+        return (false, false, false)
     }
     if trimmed == "\"EngineGetTelemetry\"" {
         let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_LEGACY_TELEMETRY, mut scratch)
-        return (false, false)
+        return (false, false, false)
     }
     if trimmed == "\"GetDaemonStats\"" {
         let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_LEGACY_STATS, mut scratch)
-        return (false, false)
+        return (false, false, false)
     }
     if trimmed == "\"ReloadConfigAndHotkeys\"" {
         let fresh_opt: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(cfg_path)
         if fresh_opt is .Some(fresh) {
+            let need_restart = fresh.settings.sample_rate != cfg.settings.sample_rate
+                || fresh.settings.buffer_frames != cfg.settings.buffer_frames
             cfg = fresh
-            giga_bridge.push_all_routing(cfg)
-            send_audio_cmd(cmd_sink, AudioCmd.SyncConfig { cfg: cfg.clone() })
-            sync_soundboard_pads_blood(cmd_sink, cfg)
+            if !need_restart {
+                giga_bridge.push_all_routing(cfg)
+                giga_bridge.sync_secondary_assets(cfg)
+                sync_vst3_plugins(cfg)
+                sync_direct_session_volumes(cfg)
+                send_audio_cmd(cmd_sink, AudioCmd.SyncConfig { cfg: cfg.clone() })
+                sync_soundboard_pads_blood(cmd_sink, cfg, mut wf_cache)
+            }
             bindings = giga_model.collect_hotkey_bindings(cfg)
             giga_bridge.register_hotkeys(bindings)
             let _ = giga_bridge.ipc_send_raw("{\"Ok\":0}")
+            return (false, false, need_restart)
         } else {
             let _ = giga_bridge.ipc_send_raw("{\"Err\":\"reload failed\"}")
         }
-        return (false, false)
+        return (false, false, false)
     }
 
     // 2. Legacy externally-tagged object requests from GigaDeck dials
@@ -544,8 +910,9 @@ priv fn handle_raw_ipc(
                     cfg.channels[i] = ch
                 }
             }
+            sync_direct_session_volumes(cfg)
             let _ = giga_bridge.ipc_send_raw("{\"Ok\":0}")
-            return (false, true)
+            return (false, true, false)
         }
     }
     if std.text.contains(trimmed, "\"MixUpsert\"") {
@@ -565,33 +932,36 @@ priv fn handle_raw_ipc(
                 }
             }
             let _ = giga_bridge.ipc_send_raw("{\"Ok\":0}")
-            return (false, true)
+            return (false, true, false)
         }
     }
     if std.text.contains(trimmed, "\"SetMonitorRouting\"") {
         let dec: Option<giga_model.LegacyMonitorReq> = try std.json.decode<giga_model.LegacyMonitorReq>(trimmed)
         if dec is .Some(req) {
             let p = req.set_monitor_routing
-            let dev = if p.dev_id.is_empty() { cfg.monitor_device_id.clone() } else { p.dev_id.clone() }
+            let explicit = !p.dev_id.is_empty()
+            let dev = if explicit { p.dev_id.clone() } else { cfg.monitor_device_id.clone() }
             let _ = giga_bridge.push_monitor(p.mix_id, dev, p.vol, p.muted != 0)
             send_audio_cmd(cmd_sink, AudioCmd.SetMonitor { mix_id: p.mix_id, vol: p.vol, muted: p.muted != 0 })
             cfg.monitor_mix_id = p.mix_id
-            cfg.monitor_device_id = dev
+            cfg.monitor_device_id = dev.clone()
+            if explicit { cfg.preferred_monitor_device_id = dev }
             cfg.monitor_volume = p.vol
             cfg.monitor_muted = p.muted != 0
+            sync_direct_session_volumes(cfg)
             let _ = giga_bridge.ipc_send_raw("{\"Ok\":0}")
-            return (false, true)
+            return (false, true, false)
         }
     }
 
     // 3. Modern Blood IpcEnvelope
     let env_opt: Option<giga_model.IpcEnvelope> = try std.json.decode<giga_model.IpcEnvelope>(trimmed)
     if env_opt is .Some(env) {
-        return dispatch_ipc_fast(env, mut cfg, cfg_path, mut bindings, mut scratch, cmd_sink)
+        return dispatch_ipc_fast(env, mut cfg, cfg_path, mut bindings, mut wf_cache, mut scratch, cmd_sink)
     }
 
     let _ = giga_bridge.ipc_send_raw("{\"ok\":false,\"message\":\"malformed ipc request\"}")
-    (false, false)
+    (false, false, false)
 }
 
 priv fn run_daemon(
@@ -610,163 +980,212 @@ priv fn run_daemon_live(
     mut cfg: giga_model.MixerConfig,
     cfg_path: str,
 ) -> u8 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, giga_bridge.NativeWin } {
-    let cmd_ch = std.sync.Channel.new<AudioCmd>(256u64)
-    let cfg_for_rt = cfg.clone()
+    let _ = giga_bridge.NativeWin.win_tray_start()
+    sync_tray_status(cfg)
+    let bindings = giga_model.collect_hotkey_bindings(cfg)
+    giga_bridge.register_hotkeys(bindings)
+    let wf_cache = Map.new<i32, giga_model.PadWaveformInfo>()
 
-    scope {
-        // Single dedicated RT audio worker (BLOOD_THREADS=1 -> saves 1.00 MB worker slab & 1 OS thread!)
-        let rt_task = fork {
-            run_blood_audio_loop(cmd_ch, cfg_for_rt)
-        }
+    // Reusable IPC scratch buffers (64 KB each for large VST3/app scan replies!)
+    let ipc_rx = Vec.filled<u8>(65536, 0u8)
+    let ipc_tx = Vec.filled<u8>(65536, 0u8)
 
-        // Bring up tray & hotkeys immediately (IPC is already live in ~16 ms!), then initialize hardware I/O inline
-        let _ = giga_bridge.NativeWin.win_tray_start()
-        sync_tray_status(cfg)
-        let bindings = giga_model.collect_hotkey_bindings(cfg)
-        giga_bridge.register_hotkeys(bindings)
+    let first_boot = true
+    let keep_running = true
 
-        let _ = giga_bridge.engine_init(cfg.settings.sample_rate, cfg.settings.buffer_frames)
-        let pre_devs = giga_bridge.enum_devices()
-        if heal_config_devices(mut cfg, pre_devs) {
-            try_save(cfg, cfg_path)
-            send_audio_cmd(cmd_ch, AudioCmd.SyncConfig { cfg: cfg.clone() })
-        }
-        giga_bridge.push_all_routing(cfg)
-        giga_bridge.sync_secondary_assets(cfg)
-        sync_soundboard_pads_blood(cmd_ch, cfg)
+    while keep_running {
+        let cmd_ch = std.sync.Channel.new<AudioCmd>(256u64)
+        let cfg_for_rt = cfg.clone()
+        let want_restart = false
 
-        let should_open_ui = force_show || (!start_minimized && !cfg.settings.start_minimized)
-        if should_open_ui {
-            let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
-        }
+        scope {
+            let rt_task = fork {
+                run_blood_audio_loop(cmd_ch, cfg_for_rt)
+            }
 
-        // Lean reusable zero-alloc IPC scratch buffers (16 KB total!)
-        let ipc_rx = Vec.filled<u8>(8192, 0u8)
-        let ipc_tx = Vec.filled<u8>(8192, 0u8)
+            let _ = giga_bridge.engine_init(cfg.settings.sample_rate, cfg.settings.buffer_frames)
+            let pre_devs = giga_bridge.enum_devices()
+            if heal_config_devices(mut cfg, pre_devs) {
+                try_save(cfg, cfg_path)
+                send_audio_cmd(cmd_ch, AudioCmd.SyncConfig { cfg: cfg.clone() })
+            }
+            giga_bridge.push_all_routing(cfg)
+            giga_bridge.sync_secondary_assets(cfg)
+            sync_vst3_plugins(cfg)
+            sync_direct_session_volumes(cfg)
+            sync_soundboard_pads_blood(cmd_ch, cfg, mut wf_cache)
 
-        let last_dev_seq = giga_bridge.NativeWin.eng_device_change_seq()
-        let last_hotplug_ns = std.sys.Clock.now()
-        let cfg_dirty = false
-        let dirty_since_ns: u64 = 0
-        let running = true
+            if first_boot {
+                first_boot = false
+                let should_open_ui = force_show || (!start_minimized && !cfg.settings.start_minimized)
+                if should_open_ui {
+                    let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
+                }
+            }
 
-        while running {
-            while true {
-                let n_req = giga_bridge.ipc_poll_bytes_len(mut ipc_rx)
-                if n_req <= 0 { break }
-                if n_req == 1 {
-                    let op_b = ipc_rx[0]
-                    if op_b == 66u8 {
-                        let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_LIVE_BIN, mut ipc_tx)
-                        continue
-                    } else if op_b == 83u8 {
-                        let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_STATUS_BIN, mut ipc_tx)
+            let last_dev_seq = giga_bridge.NativeWin.eng_device_change_seq()
+            let last_hotplug_ns = std.sys.Clock.now()
+            let last_stats_ns = last_hotplug_ns
+            let cfg_dirty = false
+            let dirty_since_ns: u64 = 0
+            let running = true
+
+            while running {
+                while true {
+                    let n_req = giga_bridge.ipc_poll_bytes_len(mut ipc_rx)
+                    if n_req <= 0 { break }
+                    if n_req == 1 {
+                        let op_b = ipc_rx[0]
+                        if op_b == 66u8 {
+                            let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_LIVE_BIN, mut ipc_tx)
+                            continue
+                        } else if op_b == 83u8 {
+                            let _ = giga_bridge.reply_direct_ipc(giga_bridge.REPLY_STATUS_BIN, mut ipc_tx)
+                            continue
+                        }
+                    }
+                    let (bin_handled, bin_mutated) = try_handle_binary_ctrl_ipc(ipc_rx, n_req, mut cfg, cmd_ch)
+                    if bin_handled {
+                        if bin_mutated {
+                            sync_direct_session_volumes(cfg)
+                            sync_tray_status(cfg)
+                            cfg_dirty = true
+                            dirty_since_ns = std.sys.Clock.now()
+                        }
                         continue
                     }
-                }
-                let (bin_handled, bin_mutated) = try_handle_binary_ctrl_ipc(ipc_rx, n_req, mut cfg, cmd_ch)
-                if bin_handled {
-                    if bin_mutated {
+                    let raw = giga_bridge.ipc_bytes_to_str(ipc_rx, n_req)
+                    let (want_stop, mutated, restart_now) = handle_raw_ipc(
+                        raw, mut cfg, cfg_path, mut bindings, mut wf_cache, mut ipc_tx, cmd_ch,
+                    )
+                    if mutated {
                         sync_tray_status(cfg)
                         cfg_dirty = true
                         dirty_since_ns = std.sys.Clock.now()
                     }
+                    if restart_now {
+                        want_restart = true
+                        running = false
+                        break
+                    }
+                    if want_stop {
+                        keep_running = false
+                        running = false
+                        break
+                    }
+                }
+                if !running { break }
+
+                let wait_ms: i32 = if cfg_dirty { 100 } else { 1000 }
+                let ev = giga_bridge.NativeWin.win_tray_poll_event(wait_ms)
+                if ev == giga_bridge.TRAY_EVENT_IPC_READY {
                     continue
-                }
-                let raw = giga_bridge.ipc_bytes_to_str(ipc_rx, n_req)
-                let (want_stop, mutated) = handle_raw_ipc(raw, mut cfg, cfg_path, mut bindings, mut ipc_tx, cmd_ch)
-                if mutated {
-                    sync_tray_status(cfg)
-                    cfg_dirty = true
-                    dirty_since_ns = std.sys.Clock.now()
-                }
-                if want_stop {
-                    running = false
-                    break
-                }
-            }
-            if !running { break }
-
-            let wait_ms: i32 = if cfg_dirty { 100 } else { 1000 }
-            let ev = giga_bridge.NativeWin.win_tray_poll_event(wait_ms)
-            if ev == giga_bridge.TRAY_EVENT_IPC_READY {
-                continue
-            } else if ev == giga_bridge.TRAY_EVENT_SHOW_UI {
-                let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
-            } else if ev == giga_bridge.TRAY_EVENT_TOGGLE_MIC {
-                if toggle_mic_mute(mut cfg, cmd_ch) {
-                    cfg_dirty = true
-                    dirty_since_ns = std.sys.Clock.now()
-                }
-            } else if ev == giga_bridge.TRAY_EVENT_STOP_SOUNDS {
-                send_audio_cmd(cmd_ch, AudioCmd.SoundStopAll)
-            } else if ev == giga_bridge.TRAY_EVENT_RELOAD {
-                let fresh_opt: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(cfg_path)
-                if fresh_opt is .Some(fresh) {
-                    cfg = fresh
-                    giga_bridge.push_all_routing(cfg)
-                    send_audio_cmd(cmd_ch, AudioCmd.SyncConfig { cfg: cfg.clone() })
-                    sync_soundboard_pads_blood(cmd_ch, cfg)
-                    bindings = giga_model.collect_hotkey_bindings(cfg)
-                    giga_bridge.register_hotkeys(bindings)
-                    sync_tray_status(cfg)
-                }
-            } else if ev == giga_bridge.TRAY_EVENT_EXIT {
-                running = false
-                continue
-            } else if ev >= 100 {
-                if execute_hotkey(mut cfg, bindings, ev, cmd_ch) {
-                    sync_tray_status(cfg)
-                    cfg_dirty = true
-                    dirty_since_ns = std.sys.Clock.now()
-                }
-            }
-
-            let now_ns = std.sys.Clock.now()
-            if cfg_dirty && (now_ns - dirty_since_ns) >= 400_000_000u64 {
-                try_save(cfg, cfg_path)
-                cfg_dirty = false
-            }
-
-            if (now_ns - last_hotplug_ns) >= 1_000_000_000u64 {
-                last_hotplug_ns = now_ns
-                let seq = giga_bridge.NativeWin.eng_device_change_seq()
-                if seq != last_dev_seq {
-                    last_dev_seq = seq
-                    giga_bridge.NativeWin.eng_invalidate_device_cache()
-                    let devs = giga_bridge.enum_devices()
-                    if heal_config_devices(mut cfg, devs) {
-                        for mi in 0u64..cfg.mixes.len() {
-                            if cfg.mixes[mi].id == cfg.monitor_mix_id {
-                                let _ = giga_bridge.push_mix(cfg.mixes[mi])
-                            }
+                } else if ev == giga_bridge.TRAY_EVENT_SHOW_UI {
+                    let _ = giga_bridge.NativeWin.win_focus_or_launch_ui()
+                } else if ev == giga_bridge.TRAY_EVENT_TOGGLE_MIC {
+                    if toggle_mic_mute(mut cfg, cmd_ch) {
+                        cfg_dirty = true
+                        dirty_since_ns = std.sys.Clock.now()
+                    }
+                } else if ev == giga_bridge.TRAY_EVENT_STOP_SOUNDS {
+                    send_audio_cmd(cmd_ch, AudioCmd.SoundStopAll)
+                } else if ev == giga_bridge.TRAY_EVENT_RELOAD {
+                    let fresh_opt: Option<giga_model.MixerConfig> = try giga_model.load_config_from_path(cfg_path)
+                    if fresh_opt is .Some(fresh) {
+                        let need_r = fresh.settings.sample_rate != cfg.settings.sample_rate
+                            || fresh.settings.buffer_frames != cfg.settings.buffer_frames
+                        cfg = fresh
+                        bindings = giga_model.collect_hotkey_bindings(cfg)
+                        giga_bridge.register_hotkeys(bindings)
+                        sync_tray_status(cfg)
+                        if need_r {
+                            want_restart = true
+                            running = false
+                            continue
                         }
-                        for ci in 0u64..cfg.channels.len() {
-                            if cfg.channels[ci].source_type == 1 {
-                                let _ = giga_bridge.push_channel(cfg.channels[ci])
-                            }
-                        }
-                        let _ = giga_bridge.push_monitor(cfg.monitor_mix_id, cfg.monitor_device_id, cfg.monitor_volume, cfg.monitor_muted)
+                        giga_bridge.push_all_routing(cfg)
+                        giga_bridge.sync_secondary_assets(cfg)
+                        sync_vst3_plugins(cfg)
+                        sync_direct_session_volumes(cfg)
                         send_audio_cmd(cmd_ch, AudioCmd.SyncConfig { cfg: cfg.clone() })
-                        try_save(cfg, cfg_path)
-                        cfg_dirty = false
+                        sync_soundboard_pads_blood(cmd_ch, cfg, mut wf_cache)
+                    }
+                } else if ev == giga_bridge.TRAY_EVENT_EXIT {
+                    keep_running = false
+                    running = false
+                    continue
+                } else if ev >= 100 {
+                    if execute_hotkey(mut cfg, bindings, ev, cmd_ch) {
+                        sync_direct_session_volumes(cfg)
+                        sync_tray_status(cfg)
+                        cfg_dirty = true
+                        dirty_since_ns = std.sys.Clock.now()
+                    }
+                }
+
+                let now_ns = std.sys.Clock.now()
+                if cfg_dirty && (now_ns - dirty_since_ns) >= 400_000_000u64 {
+                    try_save(cfg, cfg_path)
+                    cfg_dirty = false
+                }
+
+                // Off-RT-thread stats + opt-in flight recorder drain every 2 s
+                if (now_ns - last_stats_ns) >= 2_000_000_000u64 {
+                    last_stats_ns = now_ns
+                    giga_bridge.NativeWin.win_refresh_proc_stats()
+                    giga_bridge.NativeWin.os_telemetry_tick(
+                        giga_bridge.NativeWin.os_cap_active_count(),
+                        giga_bridge.NativeWin.os_render_active_count(),
+                        giga_bridge.NativeWin.eng_usb_mic_active_count(),
+                        giga_bridge.NativeWin.eng_usb_ch_active_count(),
+                    )
+                }
+
+                if (now_ns - last_hotplug_ns) >= 1_000_000_000u64 {
+                    last_hotplug_ns = now_ns
+                    let seq = giga_bridge.NativeWin.eng_device_change_seq()
+                    if seq != last_dev_seq {
+                        last_dev_seq = seq
+                        giga_bridge.NativeWin.eng_invalidate_device_cache()
+                        let devs = giga_bridge.enum_devices()
+                        if heal_config_devices(mut cfg, devs) {
+                            for mi in 0u64..cfg.mixes.len() {
+                                if cfg.mixes[mi].id == cfg.monitor_mix_id {
+                                    let _ = giga_bridge.push_mix(cfg.mixes[mi])
+                                }
+                            }
+                            for ci in 0u64..cfg.channels.len() {
+                                if cfg.channels[ci].source_type == 1 {
+                                    let _ = giga_bridge.push_channel(cfg.channels[ci])
+                                }
+                            }
+                            let _ = giga_bridge.push_monitor(cfg.monitor_mix_id, cfg.monitor_device_id, cfg.monitor_volume, cfg.monitor_muted)
+                            send_audio_cmd(cmd_ch, AudioCmd.SyncConfig { cfg: cfg.clone() })
+                            try_save(cfg, cfg_path)
+                            cfg_dirty = false
+                        }
                     }
                 }
             }
-        }
 
-        if cfg_dirty {
-            try_save(cfg, cfg_path)
+            if cfg_dirty {
+                try_save(cfg, cfg_path)
+            }
+            send_audio_cmd(cmd_ch, AudioCmd.Stop)
+            std.sync.Channel.close<AudioCmd>(cmd_ch)
+            rt_task.join_ok()
         }
-        giga_bridge.NativeWin.ipc_server_stop()
-        giga_bridge.NativeWin.win_tray_stop()
+        std.sync.Channel.release<AudioCmd>(move cmd_ch)
 
-        send_audio_cmd(cmd_ch, AudioCmd.Stop)
-        std.sync.Channel.close<AudioCmd>(cmd_ch)
-        rt_task.join_ok()
+        if want_restart {
+            giga_bridge.engine_shutdown()
+            continue
+        }
+        keep_running = false
     }
-    std.sync.Channel.release<AudioCmd>(move cmd_ch)
 
+    giga_bridge.NativeWin.ipc_server_stop()
+    giga_bridge.NativeWin.win_tray_stop()
     if cfg.settings.restore_app_routing_on_exit {
         let _ = giga_bridge.NativeWin.eng_restore_routes()
     }
@@ -775,7 +1194,7 @@ priv fn run_daemon_live(
     0
 }
 
-priv fn cmd_status() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, giga_bridge.NativeWin } {
+priv fn cmd_status() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, giga_bridge.NativeWin } {
     let (cfg, cfg_path) = load_or_default_config()
     println("${CRIMSON}=== GIGA-BLOOD v3.5 (100% Pure-Blood v0.0.28 · Zero DLL · AVX2/FMA/LTO) ===${RST}")
     println("  ${DIM}Config Path    :${RST} $cfg_path")
@@ -832,7 +1251,7 @@ priv fn cmd_sessions() -> u8 needs { std.sys.Stdio, giga_bridge.NativeWin } {
     0
 }
 
-priv fn cmd_channels() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, giga_bridge.NativeWin } {
+priv fn cmd_channels() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, giga_bridge.NativeWin } {
     let (cfg, _) = load_or_default_config()
     println("${CRIMSON}=== GIGA-BLOOD Channels (${cfg.channels.len()}) ===${RST}")
     for i in 0u64..cfg.channels.len() {
@@ -844,7 +1263,7 @@ priv fn cmd_channels() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, gig
     0
 }
 
-priv fn cmd_mixes() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, giga_bridge.NativeWin } {
+priv fn cmd_mixes() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, giga_bridge.NativeWin } {
     let (cfg, _) = load_or_default_config()
     println("${CRIMSON}=== GIGA-BLOOD Mixes (${cfg.mixes.len()}) ===${RST}")
     for i in 0u64..cfg.mixes.len() {
@@ -856,7 +1275,7 @@ priv fn cmd_mixes() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, giga_b
     0
 }
 
-priv fn cmd_mute(query: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, giga_bridge.NativeWin } {
+priv fn cmd_mute(query: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, giga_bridge.NativeWin } {
     let (cfg, cfg_path) = load_or_default_config()
     let idx_opt = giga_model.find_channel_index(cfg, query)
     let .Some(idx) = idx_opt else {
@@ -878,7 +1297,7 @@ priv fn cmd_mute(query: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
     0
 }
 
-priv fn cmd_vol(query: str, pct_arg: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, giga_bridge.NativeWin } {
+priv fn cmd_vol(query: str, pct_arg: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, giga_bridge.NativeWin } {
     let (cfg, cfg_path) = load_or_default_config()
     let idx_opt = giga_model.find_channel_index(cfg, query)
     let .Some(idx) = idx_opt else {

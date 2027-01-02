@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <wctype.h>
 
 // Pre-main CRT initializer: cap Blood's PoolTasks width to 2 (main thread + 1 dedicated RT audio worker!).
 // Note: BLOOD_THREADS=1 has 0 background workers (starves `fork { run_blood_audio_loop }`); 2 is the exact minimum!
@@ -159,16 +160,79 @@ static BssAudioSessionInfo g_sess_scratch[GIGA_MAX_SESS_SCRATCH];
 
 static BssEngineTelemetry  g_pub_tel;
 static volatile LONG64     g_pub_idle_blocks = 0;
+static volatile LONG       g_pub_ch_seq = 0; // SeqLock: odd = writer active, even = consistent
 static BssChannelMeters    g_pub_ch_meters[GIGA_MAX_CHANNELS];
 static volatile LONG       g_pub_ch_count = 0;
+static volatile LONG       g_pub_mix_seq = 0;
 static BssMixMeters        g_pub_mix_meters[GIGA_MAX_MIXES];
 static volatile LONG       g_pub_mix_count = 0;
+static volatile LONG       g_pub_pad_seq = 0;
 static BssSoundPadState    g_pub_pad_states[GIGA_MAX_PADS];
 static volatile LONG       g_pub_pad_count = 0;
 static float               g_pub_spec_bins[GIGA_SPEC_BINS];
 static volatile LONG       g_pub_spec_ch = -1;
 static volatile LONG       g_want_spec_ch = -1;
 static volatile LONG64     g_want_spec_tick = 0;
+
+static int32_t read_pub_ch_meters_snapshot(BssChannelMeters *dst) {
+    for (int tries = 0; tries < 6; tries++) {
+        LONG s1 = InterlockedCompareExchange(&g_pub_ch_seq, 0, 0);
+        if (s1 & 1) { YieldProcessor(); continue; }
+        MemoryBarrier();
+        int32_t n = (int32_t)InterlockedCompareExchange(&g_pub_ch_count, 0, 0);
+        if (n < 0) n = 0;
+        if (n > GIGA_MAX_CHANNELS) n = GIGA_MAX_CHANNELS;
+        if (n > 0) memcpy(dst, g_pub_ch_meters, (size_t)n * sizeof(BssChannelMeters));
+        MemoryBarrier();
+        LONG s2 = InterlockedCompareExchange(&g_pub_ch_seq, 0, 0);
+        if (s1 == s2) return n;
+    }
+    int32_t n = (int32_t)InterlockedCompareExchange(&g_pub_ch_count, 0, 0);
+    if (n < 0) n = 0;
+    if (n > GIGA_MAX_CHANNELS) n = GIGA_MAX_CHANNELS;
+    if (n > 0) memcpy(dst, g_pub_ch_meters, (size_t)n * sizeof(BssChannelMeters));
+    return n;
+}
+
+static int32_t read_pub_mix_meters_snapshot(BssMixMeters *dst) {
+    for (int tries = 0; tries < 6; tries++) {
+        LONG s1 = InterlockedCompareExchange(&g_pub_mix_seq, 0, 0);
+        if (s1 & 1) { YieldProcessor(); continue; }
+        MemoryBarrier();
+        int32_t n = (int32_t)InterlockedCompareExchange(&g_pub_mix_count, 0, 0);
+        if (n < 0) n = 0;
+        if (n > GIGA_MAX_MIXES) n = GIGA_MAX_MIXES;
+        if (n > 0) memcpy(dst, g_pub_mix_meters, (size_t)n * sizeof(BssMixMeters));
+        MemoryBarrier();
+        LONG s2 = InterlockedCompareExchange(&g_pub_mix_seq, 0, 0);
+        if (s1 == s2) return n;
+    }
+    int32_t n = (int32_t)InterlockedCompareExchange(&g_pub_mix_count, 0, 0);
+    if (n < 0) n = 0;
+    if (n > GIGA_MAX_MIXES) n = GIGA_MAX_MIXES;
+    if (n > 0) memcpy(dst, g_pub_mix_meters, (size_t)n * sizeof(BssMixMeters));
+    return n;
+}
+
+static int32_t read_pub_pad_states_snapshot(BssSoundPadState *dst) {
+    for (int tries = 0; tries < 6; tries++) {
+        LONG s1 = InterlockedCompareExchange(&g_pub_pad_seq, 0, 0);
+        if (s1 & 1) { YieldProcessor(); continue; }
+        MemoryBarrier();
+        int32_t n = (int32_t)InterlockedCompareExchange(&g_pub_pad_count, 0, 0);
+        if (n < 0) n = 0;
+        if (n > GIGA_MAX_PADS) n = GIGA_MAX_PADS;
+        if (n > 0) memcpy(dst, g_pub_pad_states, (size_t)n * sizeof(BssSoundPadState));
+        MemoryBarrier();
+        LONG s2 = InterlockedCompareExchange(&g_pub_pad_seq, 0, 0);
+        if (s1 == s2) return n;
+    }
+    int32_t n = (int32_t)InterlockedCompareExchange(&g_pub_pad_count, 0, 0);
+    if (n < 0) n = 0;
+    if (n > GIGA_MAX_PADS) n = GIGA_MAX_PADS;
+    if (n > 0) memcpy(dst, g_pub_pad_states, (size_t)n * sizeof(BssSoundPadState));
+    return n;
+}
 
 // =========================================================================
 // 1b. Zero-Syscall SeqLock Shared-Memory Telemetry Mirror (`Local\GigaBloodTelemetryShm_v1`)
@@ -358,7 +422,26 @@ int32_t giga_os_fastcmd_pop(int32_t *out_op, int32_t *out_a, int32_t *out_b, flo
 uint32_t giga_win_get_pid(void);
 double   giga_win_get_memory_mb(void);
 float    giga_win_get_cpu_percent(void);
-static int32_t g_usb_cache_ok = 0;
+
+static ULONGLONG g_stats_cache_tick = 0;
+static volatile double g_stats_mem_mb = 0.0;
+static volatile float  g_stats_cpu_pct = 0.0f;
+static ULONGLONG g_usb_cache_tick = 0;
+static volatile int32_t g_usb_cache_ok = 0;
+static volatile int32_t g_usb_cache_mics = 0;
+static volatile int32_t g_usb_cache_chs = 0;
+
+// Called from the daemon's main loop (NOT the RT audio thread!) every ~2s.
+void giga_win_refresh_proc_stats(void) {
+    ULONGLONG now = GetTickCount64();
+    g_stats_mem_mb = giga_win_get_memory_mb();
+    g_stats_cpu_pct = giga_win_get_cpu_percent();
+    g_stats_cache_tick = now;
+    g_usb_cache_ok = giga_os_usb_driver_available();
+    g_usb_cache_mics = giga_os_usb_mic_active_count();
+    g_usb_cache_chs = giga_os_usb_ch_active_count();
+    g_usb_cache_tick = now;
+}
 
 void giga_os_publish_telemetry(
     float cpu_load_pct, float latency_ms, int32_t sample_rate, int32_t buffer_frames,
@@ -377,7 +460,7 @@ void giga_os_publish_telemetry(
     g_pub_tel.isRunning = is_running;
     InterlockedExchange64(&g_pub_idle_blocks, (LONG64)idle_blocks);
 
-    // Mirror into Zero-Syscall SeqLock Shared-Memory page (0 locks, <200 ns!)
+    // Mirror into Zero-Syscall SeqLock Shared-Memory page (0 locks, 0 syscalls, <200 ns!)
     if (g_shm_srv_view) {
         GigaShmSnapshot *s = g_shm_srv_view;
         LONG seq = s->seq;
@@ -396,18 +479,13 @@ void giga_os_publish_telemetry(
         if (nc > 0) memcpy(s->chs, g_pub_ch_meters, (size_t)nc * sizeof(BssChannelMeters));
         if (nm > 0) memcpy(s->mixes, g_pub_mix_meters, (size_t)nm * sizeof(BssMixMeters));
         if (np > 0) memcpy(s->pads, g_pub_pad_states, (size_t)np * sizeof(BssSoundPadState));
-        // Refresh cached process stats at most once every 2s inside SHM
-        static ULONGLONG s_last_stat_ms = 0;
-        ULONGLONG now_ms = GetTickCount64();
-        if (now_ms - s_last_stat_ms >= 2000ULL) {
-            s_last_stat_ms = now_ms;
-            s->mem_mb = (float)giga_win_get_memory_mb();
-            s->cpu_pct = giga_win_get_cpu_percent();
-            s->usb_mics = giga_os_usb_mic_active_count();
-            s->usb_chs = giga_os_usb_ch_active_count();
-            s->usb_ok = g_usb_cache_ok;
-        }
-        InterlockedExchange64(&s->heartbeat_ms, (LONG64)now_ms);
+        // Copy cached process/USB stats refreshed off-RT by giga_win_refresh_proc_stats()
+        s->mem_mb = (float)g_stats_mem_mb;
+        s->cpu_pct = g_stats_cpu_pct;
+        s->usb_mics = g_usb_cache_mics;
+        s->usb_chs = g_usb_cache_chs;
+        s->usb_ok = g_usb_cache_ok;
+        InterlockedExchange64(&s->heartbeat_ms, (LONG64)GetTickCount64());
         MemoryBarrier();
         InterlockedExchange(&s->seq, seq + 2);
     }
@@ -421,6 +499,9 @@ void giga_os_publish_ch_meter(
 ) {
     if (count < 0) count = 0;
     if (count > GIGA_MAX_CHANNELS) count = GIGA_MAX_CHANNELS;
+    LONG seq = g_pub_ch_seq;
+    InterlockedExchange(&g_pub_ch_seq, seq + 1);
+    MemoryBarrier();
     if (idx >= 0 && idx < GIGA_MAX_CHANNELS) {
         BssChannelMeters *m = &g_pub_ch_meters[idx];
         m->channelId = ch_id;
@@ -439,11 +520,16 @@ void giga_os_publish_ch_meter(
         m->activeAppCount = active_apps;
     }
     InterlockedExchange(&g_pub_ch_count, (LONG)count);
+    MemoryBarrier();
+    InterlockedExchange(&g_pub_ch_seq, seq + 2);
 }
 
 void giga_os_publish_mix_meter(int32_t idx, int32_t count, int32_t mix_id, float peak_l, float peak_r, float rms) {
     if (count < 0) count = 0;
     if (count > GIGA_MAX_MIXES) count = GIGA_MAX_MIXES;
+    LONG seq = g_pub_mix_seq;
+    InterlockedExchange(&g_pub_mix_seq, seq + 1);
+    MemoryBarrier();
     if (idx >= 0 && idx < GIGA_MAX_MIXES) {
         BssMixMeters *m = &g_pub_mix_meters[idx];
         m->mixId = mix_id;
@@ -452,11 +538,16 @@ void giga_os_publish_mix_meter(int32_t idx, int32_t count, int32_t mix_id, float
         m->rms = rms;
     }
     InterlockedExchange(&g_pub_mix_count, (LONG)count);
+    MemoryBarrier();
+    InterlockedExchange(&g_pub_mix_seq, seq + 2);
 }
 
 void giga_os_publish_pad_state(int32_t idx, int32_t count, int32_t pad_id, int32_t playing, float progress, float duration_sec) {
     if (count < 0) count = 0;
     if (count > GIGA_MAX_PADS) count = GIGA_MAX_PADS;
+    LONG seq = g_pub_pad_seq;
+    InterlockedExchange(&g_pub_pad_seq, seq + 1);
+    MemoryBarrier();
     if (idx >= 0 && idx < GIGA_MAX_PADS) {
         BssSoundPadState *p = &g_pub_pad_states[idx];
         p->padId = pad_id;
@@ -465,6 +556,8 @@ void giga_os_publish_pad_state(int32_t idx, int32_t count, int32_t pad_id, int32
         p->durationSec = duration_sec;
     }
     InterlockedExchange(&g_pub_pad_count, (LONG)count);
+    MemoryBarrier();
+    InterlockedExchange(&g_pub_pad_seq, seq + 2);
 }
 
 void giga_os_publish_spectrum(int32_t ch_id, const float *bins, uint64_t count) {
@@ -486,18 +579,19 @@ int32_t giga_eng_load(void) {
     return 1;
 }
 int32_t giga_eng_is_loaded(void) { return 1; }
-int32_t giga_eng_init(int32_t sr, int32_t bf) { return giga_os_audio_init(sr, bf); }
-void    giga_eng_shutdown(void) {
+int32_t giga_eng_init(int32_t sr, int32_t bf) {
+    giga_os_telemetry_init(sr, bf);
+    return giga_os_audio_init(sr, bf);
+}
+void giga_eng_shutdown(void) {
     g_pub_tel.isRunning = 0;
     giga_os_audio_shutdown();
+    giga_os_df3_shutdown();
+    giga_os_vst3_shutdown();
+    giga_os_telemetry_shutdown();
+    giga_os_dev_shutdown();
 }
 
-static ULONGLONG g_stats_cache_tick = 0;
-static double    g_stats_mem_mb = 0.0;
-static float     g_stats_cpu_pct = 0.0f;
-static ULONGLONG g_usb_cache_tick = 0;
-static int32_t   g_usb_cache_mics = 0;
-static int32_t   g_usb_cache_chs = 0;
 static uint64_t  g_dev_cache_seq = (uint64_t)-1;
 static ULONGLONG g_dev_cache_tick = 0;
 static char      g_dev_cache_json[16384];
@@ -603,11 +697,10 @@ static void append_sessions_arr(JsonBuf *jb) {
 
 static void append_ch_meters_arr(JsonBuf *jb) {
     jb_str(jb, "[");
-    int32_t n = (int32_t)InterlockedCompareExchange(&g_pub_ch_count, 0, 0);
-    if (n < 0) n = 0;
-    if (n > GIGA_MAX_CHANNELS) n = GIGA_MAX_CHANNELS;
+    BssChannelMeters snap[GIGA_MAX_CHANNELS];
+    int32_t n = read_pub_ch_meters_snapshot(snap);
     for (int32_t i = 0; i < n; i++) {
-        const BssChannelMeters *m = &g_pub_ch_meters[i];
+        const BssChannelMeters *m = &snap[i];
         if (i > 0) jb_str(jb, ",");
         jb_str(jb, "{\"channel_id\":"); jb_i64(jb, m->channelId);
         jb_str(jb, ",\"pre_peak_l\":"); jb_fixed(jb, m->prePeakL, 4);
@@ -630,11 +723,10 @@ static void append_ch_meters_arr(JsonBuf *jb) {
 
 static void append_mix_meters_arr(JsonBuf *jb) {
     jb_str(jb, "[");
-    int32_t n = (int32_t)InterlockedCompareExchange(&g_pub_mix_count, 0, 0);
-    if (n < 0) n = 0;
-    if (n > GIGA_MAX_MIXES) n = GIGA_MAX_MIXES;
+    BssMixMeters snap[GIGA_MAX_MIXES];
+    int32_t n = read_pub_mix_meters_snapshot(snap);
     for (int32_t i = 0; i < n; i++) {
-        const BssMixMeters *m = &g_pub_mix_meters[i];
+        const BssMixMeters *m = &snap[i];
         if (i > 0) jb_str(jb, ",");
         jb_str(jb, "{\"mix_id\":"); jb_i64(jb, m->mixId);
         jb_str(jb, ",\"peak_l\":"); jb_fixed(jb, m->peakL, 4);
@@ -647,11 +739,10 @@ static void append_mix_meters_arr(JsonBuf *jb) {
 
 static void append_pad_states_arr(JsonBuf *jb) {
     jb_str(jb, "[");
-    int32_t n = (int32_t)InterlockedCompareExchange(&g_pub_pad_count, 0, 0);
-    if (n < 0) n = 0;
-    if (n > GIGA_MAX_PADS) n = GIGA_MAX_PADS;
+    BssSoundPadState snap[GIGA_MAX_PADS];
+    int32_t n = read_pub_pad_states_snapshot(snap);
     for (int32_t i = 0; i < n; i++) {
-        const BssSoundPadState *p = &g_pub_pad_states[i];
+        const BssSoundPadState *p = &snap[i];
         if (i > 0) jb_str(jb, ",");
         jb_str(jb, "{\"pad_id\":"); jb_i64(jb, p->padId);
         jb_str(jb, ",\"is_playing\":"); jb_str(jb, p->isPlaying ? "true" : "false");
@@ -704,29 +795,31 @@ int32_t giga_eng_soundboard_states_json(uint8_t *out, uint64_t cap) {
     return (int32_t)jb.len;
 }
 
-// Compact binary live snapshot builder (48 B status-only / ~280 B with meters, ZERO locks!)
+// Compact binary live snapshot builder (48 B header + 32 B/ch + 12 B/mix + 8 B/pad, ZERO locks!)
+// Channel entry stride (32 bytes) is advertised in header byte [47] = 32u (and flags bit 4 = 0x10).
 static int32_t build_live_bin(int include_meters, uint8_t *out, uint64_t cap) {
     if (!out || cap < 64) return -1;
     refresh_cached_stats(0);
     const BssEngineTelemetry *t = &g_pub_tel;
 
+    BssChannelMeters ch_snap[GIGA_MAX_CHANNELS];
+    BssMixMeters     mx_snap[GIGA_MAX_MIXES];
+    BssSoundPadState pd_snap[GIGA_MAX_PADS];
     int32_t n_ch = 0, n_mx = 0, n_pd = 0;
     if (include_meters) {
-        n_ch = (int32_t)InterlockedCompareExchange(&g_pub_ch_count, 0, 0);
-        n_mx = (int32_t)InterlockedCompareExchange(&g_pub_mix_count, 0, 0);
-        n_pd = (int32_t)InterlockedCompareExchange(&g_pub_pad_count, 0, 0);
-        if (n_ch < 0) n_ch = 0; if (n_ch > GIGA_MAX_CHANNELS) n_ch = GIGA_MAX_CHANNELS;
-        if (n_mx < 0) n_mx = 0; if (n_mx > GIGA_MAX_MIXES)    n_mx = GIGA_MAX_MIXES;
-        if (n_pd < 0) n_pd = 0; if (n_pd > GIGA_MAX_PADS)     n_pd = GIGA_MAX_PADS;
+        n_ch = read_pub_ch_meters_snapshot(ch_snap);
+        n_mx = read_pub_mix_meters_snapshot(mx_snap);
+        n_pd = read_pub_pad_states_snapshot(pd_snap);
     }
 
-    size_t need = 48u + (size_t)n_ch * 24u + (size_t)n_mx * 12u + (size_t)n_pd * 8u;
+    size_t need = 48u + (size_t)n_ch * 32u + (size_t)n_mx * 12u + (size_t)n_pd * 8u;
     if (need > (size_t)cap) return -1;
 
     uint8_t flags = (include_meters ? 1u : 0u)
         | 2u // pure-Blood engine always loaded
         | (g_usb_cache_ok ? 4u : 0u)
-        | (t->isRunning ? 8u : 0u);
+        | (t->isRunning ? 8u : 0u)
+        | 16u; // extended 32-byte channel records (comp_input_db, gate_open, is_clipping, active_app_count)
     out[0] = (uint8_t)'G';
     out[1] = (uint8_t)'B';
     out[2] = 1u;
@@ -744,29 +837,37 @@ static int32_t build_live_bin(int include_meters, uint8_t *out, uint64_t cap) {
     out[44] = (uint8_t)n_ch;
     out[45] = (uint8_t)n_mx;
     out[46] = (uint8_t)n_pd;
-    out[47] = 0u;
+    out[47] = 32u; // channel entry byte stride
 
     size_t off = 48u;
     for (int32_t i = 0; i < n_ch; i++) {
-        wr_i32(out + off,      g_pub_ch_meters[i].channelId);
-        wr_f32(out + off + 4,  g_pub_ch_meters[i].postPeakL);
-        wr_f32(out + off + 8,  g_pub_ch_meters[i].postPeakR);
-        wr_f32(out + off + 12, g_pub_ch_meters[i].compGainRedDb);
-        wr_f32(out + off + 16, g_pub_ch_meters[i].deEsserGainRedDb);
-        wr_f32(out + off + 20, g_pub_ch_meters[i].limiterGainRedDb);
-        off += 24u;
+        wr_i32(out + off,      ch_snap[i].channelId);
+        wr_f32(out + off + 4,  ch_snap[i].postPeakL);
+        wr_f32(out + off + 8,  ch_snap[i].postPeakR);
+        wr_f32(out + off + 12, ch_snap[i].compGainRedDb);
+        wr_f32(out + off + 16, ch_snap[i].deEsserGainRedDb);
+        wr_f32(out + off + 20, ch_snap[i].limiterGainRedDb);
+        wr_f32(out + off + 24, ch_snap[i].compInputDb);
+        out[off + 28] = (uint8_t)((ch_snap[i].gateOpen ? 1u : 0u) | (ch_snap[i].isClipping ? 2u : 0u));
+        int32_t apps = ch_snap[i].activeAppCount;
+        if (apps < 0) apps = 0;
+        if (apps > 255) apps = 255;
+        out[off + 29] = (uint8_t)apps;
+        out[off + 30] = 0u;
+        out[off + 31] = 0u;
+        off += 32u;
     }
     for (int32_t i = 0; i < n_mx; i++) {
-        wr_i32(out + off,     g_pub_mix_meters[i].mixId);
-        wr_f32(out + off + 4, g_pub_mix_meters[i].peakL);
-        wr_f32(out + off + 8, g_pub_mix_meters[i].peakR);
+        wr_i32(out + off,     mx_snap[i].mixId);
+        wr_f32(out + off + 4, mx_snap[i].peakL);
+        wr_f32(out + off + 8, mx_snap[i].peakR);
         off += 12u;
     }
     for (int32_t i = 0; i < n_pd; i++) {
-        wr_i16(out + off, (int16_t)g_pub_pad_states[i].padId);
-        out[off + 2] = g_pub_pad_states[i].isPlaying ? 1u : 0u;
+        wr_i16(out + off, (int16_t)pd_snap[i].padId);
+        out[off + 2] = pd_snap[i].isPlaying ? 1u : 0u;
         out[off + 3] = 0u;
-        wr_f32(out + off + 4, g_pub_pad_states[i].progress);
+        wr_f32(out + off + 4, pd_snap[i].progress);
         off += 8u;
     }
     return (int32_t)off;
@@ -904,6 +1005,53 @@ int32_t giga_eng_set_sidetone_muted(const uint8_t *dev_id, uint64_t len, int32_t
     wchar_t w[BSS_MAX_ID_STR]; utf8_to_wide(dev_id, len, w, BSS_MAX_ID_STR);
     return giga_os_set_sidetone_muted_w(w, muted);
 }
+int32_t giga_eng_get_sidetone_state(const uint8_t *dev, uint64_t len) {
+    wchar_t w[BSS_MAX_ID_STR]; utf8_to_wide(dev, len, w, BSS_MAX_ID_STR);
+    return giga_os_get_sidetone_state_w(w);
+}
+int32_t giga_eng_usb_mic_rename(int32_t mix_id, const uint8_t *name, uint64_t len) {
+    wchar_t w[128]; utf8_to_wide(name, len, w, 128);
+    return giga_os_usb_mic_rename_w(mix_id, w);
+}
+int32_t giga_eng_usb_ch_rename(int32_t ch_id, const uint8_t *name, uint64_t len) {
+    wchar_t w[128]; utf8_to_wide(name, len, w, 128);
+    return giga_os_usb_ch_rename_w(ch_id, w);
+}
+int32_t giga_eng_usb_mic_get_endpoint(int32_t mix_id, uint8_t *out, uint64_t cap) {
+    if (!out || cap < 2) return 0;
+    wchar_t w[BSS_MAX_ID_STR] = {0};
+    if (!giga_os_usb_mic_get_endpoint_id(mix_id, w, BSS_MAX_ID_STR) || !w[0]) return 0;
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)out, (int)cap, NULL, NULL);
+    return (n > 1) ? (n - 1) : 0;
+}
+int32_t giga_eng_usb_ch_get_endpoint(int32_t ch_id, uint8_t *out, uint64_t cap) {
+    if (!out || cap < 2) return 0;
+    wchar_t w[BSS_MAX_ID_STR] = {0};
+    if (!giga_os_usb_ch_get_endpoint_id(ch_id, w, BSS_MAX_ID_STR) || !w[0]) return 0;
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)out, (int)cap, NULL, NULL);
+    return (n > 1) ? (n - 1) : 0;
+}
+int32_t giga_eng_rename_endpoint(
+    const uint8_t *ep, uint64_t ep_len,
+    const uint8_t *name, uint64_t name_len,
+    const uint8_t *brand, uint64_t brand_len
+) {
+    wchar_t w_ep[BSS_MAX_ID_STR]; utf8_to_wide(ep, ep_len, w_ep, BSS_MAX_ID_STR);
+    wchar_t w_nm[BSS_MAX_STR];    utf8_to_wide(name, name_len, w_nm, BSS_MAX_STR);
+    wchar_t w_br[BSS_MAX_STR];    utf8_to_wide(brand, brand_len, w_br, BSS_MAX_STR);
+    return giga_os_rename_endpoint(w_ep, w_nm, w_br);
+}
+int32_t  giga_eng_test_policy_config(void) { return giga_os_test_policy_config(); }
+uint32_t giga_eng_render_xrun_count(void) { return giga_os_render_xrun_count(); }
+int32_t  giga_eng_render_monitor_ok(void) { return giga_os_render_get_monitor_ok(); }
+void     giga_eng_cap_set_direct_vol(int32_t ch_id, float eff_vol, int32_t eff_muted) {
+    giga_os_cap_set_direct_vol(ch_id, eff_vol, eff_muted);
+}
+int32_t  giga_eng_scan_installed_apps_json(uint8_t *out, uint64_t cap) {
+    return giga_os_scan_installed_apps_json(out, cap);
+}
+int32_t  giga_eng_install_usb_driver_elevated(void) { return giga_os_install_usb_driver_elevated(); }
+int32_t  giga_eng_open_config_folder(void) { return giga_os_open_config_folder(); }
 uint64_t giga_eng_device_change_seq(void) { return giga_os_device_change_seq(); }
 int32_t  giga_eng_is_idle_for_trim(int32_t min_ms) {
     int64_t idle_blks = InterlockedCompareExchange64(&g_pub_idle_blocks, 0, 0);
@@ -1310,9 +1458,9 @@ static int32_t try_serve_from_shm(const uint8_t *req, uint64_t req_len, uint8_t 
         if (n_ch < 0) n_ch = 0; if (n_ch > GIGA_MAX_CHANNELS) n_ch = GIGA_MAX_CHANNELS;
         if (n_mx < 0) n_mx = 0; if (n_mx > GIGA_MAX_MIXES)    n_mx = GIGA_MAX_MIXES;
         if (n_pd < 0) n_pd = 0; if (n_pd > GIGA_MAX_PADS)     n_pd = GIGA_MAX_PADS;
-        size_t need = 48u + (size_t)n_ch * 24u + (size_t)n_mx * 12u + (size_t)n_pd * 8u;
+        size_t need = 48u + (size_t)n_ch * 32u + (size_t)n_mx * 12u + (size_t)n_pd * 8u;
         if (need > (size_t)resp_cap) return 0;
-        uint8_t flags = (include_meters ? 1u : 0u) | 2u | (snap.usb_ok ? 4u : 0u) | (snap.tel.isRunning ? 8u : 0u);
+        uint8_t flags = (include_meters ? 1u : 0u) | 2u | (snap.usb_ok ? 4u : 0u) | (snap.tel.isRunning ? 8u : 0u) | 16u;
         out_resp[0] = (uint8_t)'G'; out_resp[1] = (uint8_t)'B'; out_resp[2] = 1u; out_resp[3] = flags;
         wr_u32(out_resp + 4,  snap.daemon_pid);
         wr_f32(out_resp + 8,  snap.mem_mb);
@@ -1324,7 +1472,7 @@ static int32_t try_serve_from_shm(const uint8_t *req, uint64_t req_len, uint8_t 
         wr_i32(out_resp + 32, snap.tel.sampleRate);
         wr_i32(out_resp + 36, snap.tel.bufferFrames);
         wr_u32(out_resp + 40, snap.tel.xrunCount);
-        out_resp[44] = (uint8_t)n_ch; out_resp[45] = (uint8_t)n_mx; out_resp[46] = (uint8_t)n_pd; out_resp[47] = 0u;
+        out_resp[44] = (uint8_t)n_ch; out_resp[45] = (uint8_t)n_mx; out_resp[46] = (uint8_t)n_pd; out_resp[47] = 32u;
         size_t off = 48u;
         for (int32_t i = 0; i < n_ch; i++) {
             wr_i32(out_resp + off,      snap.chs[i].channelId);
@@ -1333,7 +1481,15 @@ static int32_t try_serve_from_shm(const uint8_t *req, uint64_t req_len, uint8_t 
             wr_f32(out_resp + off + 12, snap.chs[i].compGainRedDb);
             wr_f32(out_resp + off + 16, snap.chs[i].deEsserGainRedDb);
             wr_f32(out_resp + off + 20, snap.chs[i].limiterGainRedDb);
-            off += 24u;
+            wr_f32(out_resp + off + 24, snap.chs[i].compInputDb);
+            out_resp[off + 28] = (uint8_t)((snap.chs[i].gateOpen ? 1u : 0u) | (snap.chs[i].isClipping ? 2u : 0u));
+            int32_t apps = snap.chs[i].activeAppCount;
+            if (apps < 0) apps = 0;
+            if (apps > 255) apps = 255;
+            out_resp[off + 29] = (uint8_t)apps;
+            out_resp[off + 30] = 0u;
+            out_resp[off + 31] = 0u;
+            off += 32u;
         }
         for (int32_t i = 0; i < n_mx; i++) {
             wr_i32(out_resp + off,     snap.mixes[i].mixId);
@@ -1462,6 +1618,41 @@ static int32_t g_ev_ring[64];
 static int g_ev_head = 0, g_ev_tail = 0;
 static int32_t g_hk_ids[64];
 static int g_hk_count = 0;
+static int32_t g_failed_hotkey_ids[64];
+static int g_failed_hotkey_count = 0;
+static CRITICAL_SECTION g_hk_fail_cs;
+static volatile LONG g_hk_fail_cs_init = 0;
+static volatile LONG g_tray_exit_pushed = 0;
+
+static void ensure_hk_fail_cs(void) {
+    if (InterlockedCompareExchange(&g_hk_fail_cs_init, 0, 0) == 2) return;
+    if (InterlockedCompareExchange(&g_hk_fail_cs_init, 1, 0) == 0) {
+        InitializeCriticalSection(&g_hk_fail_cs);
+        InterlockedExchange(&g_hk_fail_cs_init, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_hk_fail_cs_init, 2, 2) != 2) Sleep(0);
+    }
+}
+
+static void record_failed_hotkey(int32_t id) {
+    ensure_hk_fail_cs();
+    EnterCriticalSection(&g_hk_fail_cs);
+    int dup = 0;
+    for (int i = 0; i < g_failed_hotkey_count; i++) {
+        if (g_failed_hotkey_ids[i] == id) { dup = 1; break; }
+    }
+    if (!dup && g_failed_hotkey_count < 64) {
+        g_failed_hotkey_ids[g_failed_hotkey_count++] = id;
+    }
+    LeaveCriticalSection(&g_hk_fail_cs);
+}
+
+static void clear_failed_hotkeys(void) {
+    ensure_hk_fail_cs();
+    EnterCriticalSection(&g_hk_fail_cs);
+    g_failed_hotkey_count = 0;
+    LeaveCriticalSection(&g_hk_fail_cs);
+}
 
 static void push_tray_event(int32_t code) {
     if (!g_ev_cs_init) return;
@@ -1479,22 +1670,70 @@ static int parse_hotkey_combo(const char *combo, UINT *out_mods, UINT *out_vk) {
     if (!combo || !combo[0]) return 0;
     UINT mods = 0;
     UINT vk = 0;
-    char copy[128];
-    snprintf(copy, sizeof(copy), "%s", combo);
-    char *tok = strtok(copy, "+ ");
-    while (tok) {
-        for (char *p = tok; *p; p++) *p = (char)toupper((unsigned char)*p);
+    const char *p = combo;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        const char *start = p;
+        // Handle literal '+' key when it appears right after a separator (e.g. "Ctrl++")
+        if (*p == '+') {
+            vk = VK_OEM_PLUS;
+            p++;
+            continue;
+        }
+        while (*p && *p != '+') p++;
+        const char *end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (*p == '+') p++;
+
+        size_t tlen = (size_t)(end - start);
+        if (tlen == 0 || tlen >= 32) continue;
+        char tok[32];
+        for (size_t i = 0; i < tlen; i++) tok[i] = (char)toupper((unsigned char)start[i]);
+        tok[tlen] = '\0';
+
         if (strcmp(tok, "CTRL") == 0 || strcmp(tok, "CONTROL") == 0) mods |= MOD_CONTROL;
         else if (strcmp(tok, "ALT") == 0) mods |= MOD_ALT;
         else if (strcmp(tok, "SHIFT") == 0) mods |= MOD_SHIFT;
-        else if (strcmp(tok, "WIN") == 0) mods |= MOD_WIN;
-        else if (strlen(tok) == 1 && tok[0] >= 'A' && tok[0] <= 'Z') vk = (UINT)tok[0];
-        else if (strlen(tok) == 1 && tok[0] >= '0' && tok[0] <= '9') vk = (UINT)tok[0];
-        else if (tok[0] == 'F' && isdigit((unsigned char)tok[1])) {
+        else if (strcmp(tok, "WIN") == 0 || strcmp(tok, "SUPER") == 0) mods |= MOD_WIN;
+        else if (strcmp(tok, "SPACE") == 0) vk = VK_SPACE;
+        else if (strcmp(tok, "ENTER") == 0 || strcmp(tok, "RETURN") == 0) vk = VK_RETURN;
+        else if (strcmp(tok, "TAB") == 0) vk = VK_TAB;
+        else if (strcmp(tok, "BACKSPACE") == 0 || strcmp(tok, "BACK") == 0) vk = VK_BACK;
+        else if (strcmp(tok, "ESC") == 0 || strcmp(tok, "ESCAPE") == 0) vk = VK_ESCAPE;
+        else if (strcmp(tok, "UP") == 0 || strcmp(tok, "ARROWUP") == 0) vk = VK_UP;
+        else if (strcmp(tok, "DOWN") == 0 || strcmp(tok, "ARROWDOWN") == 0) vk = VK_DOWN;
+        else if (strcmp(tok, "LEFT") == 0 || strcmp(tok, "ARROWLEFT") == 0) vk = VK_LEFT;
+        else if (strcmp(tok, "RIGHT") == 0 || strcmp(tok, "ARROWRIGHT") == 0) vk = VK_RIGHT;
+        else if (strcmp(tok, "INSERT") == 0 || strcmp(tok, "INS") == 0) vk = VK_INSERT;
+        else if (strcmp(tok, "DELETE") == 0 || strcmp(tok, "DEL") == 0) vk = VK_DELETE;
+        else if (strcmp(tok, "HOME") == 0) vk = VK_HOME;
+        else if (strcmp(tok, "END") == 0) vk = VK_END;
+        else if (strcmp(tok, "PAGEUP") == 0 || strcmp(tok, "PGUP") == 0) vk = VK_PRIOR;
+        else if (strcmp(tok, "PAGEDOWN") == 0 || strcmp(tok, "PGDN") == 0) vk = VK_NEXT;
+        else if (strcmp(tok, "-") == 0 || strcmp(tok, "MINUS") == 0) vk = VK_OEM_MINUS;
+        else if (strcmp(tok, "=") == 0 || strcmp(tok, "EQUALS") == 0 || strcmp(tok, "PLUS") == 0) vk = VK_OEM_PLUS;
+        else if (strcmp(tok, "[") == 0 || strcmp(tok, "OPENBRACKET") == 0) vk = VK_OEM_4;
+        else if (strcmp(tok, "]") == 0 || strcmp(tok, "CLOSEBRACKET") == 0) vk = VK_OEM_6;
+        else if (strcmp(tok, ";") == 0 || strcmp(tok, "SEMICOLON") == 0) vk = VK_OEM_1;
+        else if (strcmp(tok, "'") == 0 || strcmp(tok, "QUOTE") == 0) vk = VK_OEM_7;
+        else if (strcmp(tok, ",") == 0 || strcmp(tok, "COMMA") == 0) vk = VK_OEM_COMMA;
+        else if (strcmp(tok, ".") == 0 || strcmp(tok, "PERIOD") == 0) vk = VK_OEM_PERIOD;
+        else if (strcmp(tok, "/") == 0 || strcmp(tok, "SLASH") == 0) vk = VK_OEM_2;
+        else if (strcmp(tok, "`") == 0 || strcmp(tok, "BACKTICK") == 0 || strcmp(tok, "GRAVE") == 0) vk = VK_OEM_3;
+        else if (strcmp(tok, "\\") == 0 || strcmp(tok, "BACKSLASH") == 0) vk = VK_OEM_5;
+        else if (strncmp(tok, "NUMPAD", 6) == 0 && tok[6] >= '0' && tok[6] <= '9' && tok[7] == '\0') {
+            vk = (UINT)(VK_NUMPAD0 + (tok[6] - '0'));
+        } else if (strncmp(tok, "NUM", 3) == 0 && tok[3] >= '0' && tok[3] <= '9' && tok[4] == '\0') {
+            vk = (UINT)('0' + (tok[3] - '0'));
+        } else if (tlen == 1 && tok[0] >= 'A' && tok[0] <= 'Z') {
+            vk = (UINT)tok[0];
+        } else if (tlen == 1 && tok[0] >= '0' && tok[0] <= '9') {
+            vk = (UINT)tok[0];
+        } else if (tok[0] == 'F' && isdigit((unsigned char)tok[1])) {
             int f = atoi(tok + 1);
             if (f >= 1 && f <= 24) vk = (UINT)(VK_F1 + f - 1);
         }
-        tok = strtok(NULL, "+ ");
     }
     if (vk == 0) return 0;
     *out_mods = mods | MOD_NOREPEAT;
@@ -1660,8 +1899,10 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     } else if (msg == WM_GIGA_REG_HK) {
         HotkeyReq *r = (HotkeyReq *)lp;
         if (r) {
-            if (RegisterHotKey(hwnd, r->id, r->mods, r->vk) && g_hk_count < 64) {
-                g_hk_ids[g_hk_count++] = r->id;
+            if (RegisterHotKey(hwnd, r->id, r->mods, r->vk)) {
+                if (g_hk_count < 64) g_hk_ids[g_hk_count++] = r->id;
+            } else {
+                record_failed_hotkey(r->id);
             }
             free(r);
         }
@@ -1669,9 +1910,22 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     } else if (msg == WM_GIGA_CLR_HK) {
         for (int i = 0; i < g_hk_count; i++) UnregisterHotKey(hwnd, g_hk_ids[i]);
         g_hk_count = 0;
+        clear_failed_hotkeys();
+        return 0;
+    } else if (msg == WM_CLOSE) {
+        // MSI upgrade/uninstall sends WM_CLOSE to GigaBloodTray -> trigger graceful daemon exit!
+        if (InterlockedCompareExchange(&g_tray_exit_pushed, 1, 0) == 0) {
+            push_tray_event(4);
+        }
+        DestroyWindow(hwnd);
         return 0;
     } else if (msg == WM_DESTROY) {
+        if (InterlockedCompareExchange(&g_tray_exit_pushed, 1, 0) == 0) {
+            push_tray_event(4);
+        }
         disarm_tray_retry(hwnd);
+        for (int i = 0; i < g_hk_count; i++) UnregisterHotKey(hwnd, g_hk_ids[i]);
+        g_hk_count = 0;
         NOTIFYICONDATAW nid;
         memset(&nid, 0, sizeof(nid));
         nid.cbSize = sizeof(nid);
@@ -1735,11 +1989,26 @@ void giga_win_tray_set_status(int32_t mic_muted, float latency_ms) {
     }
 }
 
+static int wcsistr_hit_win(const wchar_t *hay, const wchar_t *needle) {
+    if (!hay || !needle || !needle[0]) return 0;
+    size_t nlen = wcslen(needle);
+    for (const wchar_t *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] && towlower(p[i]) == towlower(needle[i])) i++;
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
 static BOOL CALLBACK enum_focus_gigaui_cb(HWND hwnd, LPARAM lp) {
     if (!IsWindow(hwnd)) return TRUE;
-    wchar_t title[128] = {0};
-    if (GetWindowTextW(hwnd, title, 127) > 0) {
-        if (wcsstr(title, L"GIGA-BLOOD") != NULL || wcsstr(title, L"GigaBlood") != NULL) {
+    wchar_t title[256] = {0};
+    if (GetWindowTextW(hwnd, title, 255) > 0) {
+        if (wcsistr_hit_win(title, L"GigaBloodTray")) return TRUE;
+        if (wcsistr_hit_win(title, L"Bettter Sound System") ||
+            wcsistr_hit_win(title, L"GIGA BLOOD") ||
+            wcsistr_hit_win(title, L"GIGA-BLOOD") ||
+            wcsistr_hit_win(title, L"GigaBlood")) {
             DWORD pid = 0;
             GetWindowThreadProcessId(hwnd, &pid);
             if (pid != GetCurrentProcessId()) {
@@ -1776,13 +2045,7 @@ int32_t giga_win_try_acquire_mutex(const uint8_t *name, uint64_t len) {
     return 1;
 }
 
-static HANDLE g_mmcss_handle = NULL;
 static int g_timer_1ms_active = 0;
-
-typedef HANDLE (WINAPI *fn_av_set_mm)(LPCWSTR, LPDWORD);
-typedef BOOL   (WINAPI *fn_av_set_prio)(HANDLE, int);
-typedef BOOL   (WINAPI *fn_av_revert)(HANDLE);
-static fn_av_revert g_av_revert = NULL;
 
 void giga_win_boost_priority_high(void) {
     // 1. Hardware SSE Flush-To-Zero (FTZ) & Denormals-Are-Zero (DAZ) — zero denormal microcode stalls!
@@ -1851,10 +2114,6 @@ void giga_timer_1ms_end(void) {
 }
 
 void giga_win_rt_shutdown(void) {
-    if (g_mmcss_handle && g_av_revert) {
-        g_av_revert(g_mmcss_handle);
-        g_mmcss_handle = NULL;
-    }
     giga_timer_1ms_end();
 }
 
@@ -1975,8 +2234,9 @@ float giga_win_get_cpu_percent(void) {
     ULONGLONG proc = pk.QuadPart + pu.QuadPart;
     ULONGLONG sys = sk.QuadPart + su.QuadPart;
     float pct = 0.0f;
-    if (g_prev_sys > 0 && sys > g_prev_sys) {
+    if (g_prev_sys > 0 && sys > g_prev_sys && proc >= g_prev_proc) {
         pct = (float)(100.0 * (double)(proc - g_prev_proc) / (double)(sys - g_prev_sys));
+        if (pct > 100.0f) pct = 100.0f;
     }
     g_prev_proc = proc;
     g_prev_sys = sys;
@@ -1985,6 +2245,7 @@ float giga_win_get_cpu_percent(void) {
 
 int32_t giga_win_tray_start(void) {
     if (g_tray_thread) return 1;
+    InterlockedExchange(&g_tray_exit_pushed, 0);
     if (!g_ev_cs_init) { InitializeCriticalSection(&g_ev_cs); g_ev_cs_init = 1; }
     if (!g_tray_ev) g_tray_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!g_tray_ready_ev) g_tray_ready_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -2048,7 +2309,10 @@ int32_t giga_win_register_hotkey(int32_t id, const uint8_t *combo, uint64_t len)
     memcpy(s, combo, (size_t)len);
     s[len] = '\0';
     UINT mods = 0, vk = 0;
-    if (!parse_hotkey_combo(s, &mods, &vk)) return 0;
+    if (!parse_hotkey_combo(s, &mods, &vk)) {
+        record_failed_hotkey(id);
+        return 0;
+    }
     HotkeyReq *r = (HotkeyReq *)malloc(sizeof(HotkeyReq));
     if (!r) return 0;
     r->id = id; r->mods = mods; r->vk = vk;
@@ -2057,7 +2321,29 @@ int32_t giga_win_register_hotkey(int32_t id, const uint8_t *combo, uint64_t len)
 }
 
 void giga_win_clear_hotkeys(void) {
+    clear_failed_hotkeys();
     if (g_tray_hwnd) PostMessageW(g_tray_hwnd, WM_GIGA_CLR_HK, 0, 0);
+}
+
+int32_t giga_win_get_failed_hotkeys_json(uint8_t *out, uint64_t cap) {
+    if (!out || cap < 4) return -1;
+    ensure_hk_fail_cs();
+    int32_t copy[64];
+    int count = 0;
+    EnterCriticalSection(&g_hk_fail_cs);
+    count = g_failed_hotkey_count;
+    if (count > 64) count = 64;
+    if (count > 0) memcpy(copy, g_failed_hotkey_ids, (size_t)count * sizeof(int32_t));
+    LeaveCriticalSection(&g_hk_fail_cs);
+
+    JsonBuf jb = { (char *)out, 0, (size_t)cap };
+    jb_str(&jb, "[");
+    for (int i = 0; i < count; i++) {
+        if (i > 0) jb_str(&jb, ",");
+        jb_i64(&jb, copy[i]);
+    }
+    jb_str(&jb, "]");
+    return (int32_t)jb.len;
 }
 
 int32_t giga_win_launch_sibling(const uint8_t *exe, uint64_t exe_len, const uint8_t *args, uint64_t args_len) {
@@ -2086,13 +2372,21 @@ int32_t giga_win_launch_sibling(const uint8_t *exe, uint64_t exe_len, const uint
     return 0;
 }
 
-// Always registers sibling Giga.exe (never GigaUI.exe!) in HKCU\...\Run\Giga
+// Registers sibling Giga.exe under HKCU\...\Run\BettterSoundSystem, updates Windows 10/11
+// StartupApproved\Run so Task Manager never keeps it disabled, and cleans up legacy Run\Giga!
 int32_t giga_win_set_startup(int32_t enabled, int32_t minimized) {
+    const wchar_t *kRunSubkey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const wchar_t *kApprovedSubkey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+    const wchar_t *kValName = L"BettterSoundSystem";
+    const wchar_t *kLegacyName = L"Giga";
+
     HKEY key = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunSubkey, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS) {
         return 0;
     }
     int32_t rc = 0;
+    // Always remove legacy Run\Giga duplicate
+    RegDeleteValueW(key, kLegacyName);
     if (enabled) {
         wchar_t self[MAX_PATH] = {0};
         if (GetModuleFileNameW(NULL, self, MAX_PATH) > 0) {
@@ -2101,15 +2395,29 @@ int32_t giga_win_set_startup(int32_t enabled, int32_t minimized) {
             wchar_t val[MAX_PATH + 48];
             if (minimized) _snwprintf(val, MAX_PATH + 48, L"\"%ls\\Giga.exe\" --minimized", self);
             else _snwprintf(val, MAX_PATH + 48, L"\"%ls\\Giga.exe\"", self);
-            if (RegSetValueExW(key, L"Giga", 0, REG_SZ, (const BYTE *)val, (DWORD)((wcslen(val) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS) {
+            val[MAX_PATH + 47] = L'\0';
+            if (RegSetValueExW(key, kValName, 0, REG_SZ, (const BYTE *)val, (DWORD)((wcslen(val) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS) {
                 rc = 1;
             }
         }
     } else {
-        RegDeleteValueW(key, L"Giga");
+        RegDeleteValueW(key, kValName);
         rc = 1;
     }
     RegCloseKey(key);
+
+    // Sync Windows 10/11 StartupApproved\Run so Task Manager Startup never suppresses it
+    HKEY akey = NULL;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kApprovedSubkey, 0, NULL, 0, KEY_SET_VALUE, NULL, &akey, NULL) == ERROR_SUCCESS) {
+        RegDeleteValueW(akey, kLegacyName);
+        if (enabled) {
+            static const BYTE kEnabledBlob[12] = { 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+            RegSetValueExW(akey, kValName, 0, REG_BINARY, kEnabledBlob, (DWORD)sizeof(kEnabledBlob));
+        } else {
+            RegDeleteValueW(akey, kValName);
+        }
+        RegCloseKey(akey);
+    }
     return rc;
 }
 
@@ -2117,7 +2425,7 @@ void giga_win_sleep_ms(int32_t ms) {
     if (ms > 0) Sleep((DWORD)ms);
 }
 
-// Dynamic Win32 GetOpenFileNameW audio file picker (zero extra linker dependencies!)
+// Dynamic Win32 comdlg32.dll file pickers (zero extra static linker dependencies!)
 typedef struct {
     DWORD         lStructSize;
     HWND          hwndOwner;
@@ -2144,27 +2452,42 @@ typedef struct {
     DWORD         FlagsEx;
 } GigaOFNW;
 
-typedef BOOL (WINAPI *PFN_GetOpenFileNameW)(GigaOFNW *);
+typedef BOOL (WINAPI *PFN_GetFileNameW)(GigaOFNW *);
 
-int32_t giga_win_pick_audio_file(uint8_t *out, uint64_t cap) {
+static int32_t run_comdlg_picker(
+    int is_save,
+    const wchar_t *title,
+    const wchar_t *filter,
+    const wchar_t *def_ext,
+    const wchar_t *def_name,
+    uint8_t *out, uint64_t cap
+) {
     if (!out || cap < 16) return 0;
     HMODULE mod = LoadLibraryW(L"comdlg32.dll");
     if (!mod) return 0;
-    PFN_GetOpenFileNameW pfn = (PFN_GetOpenFileNameW)GetProcAddress(mod, "GetOpenFileNameW");
+    PFN_GetFileNameW pfn = (PFN_GetFileNameW)GetProcAddress(mod, is_save ? "GetSaveFileNameW" : "GetOpenFileNameW");
     if (!pfn) { FreeLibrary(mod); return 0; }
 
     wchar_t file_buf[1024];
     memset(file_buf, 0, sizeof(file_buf));
+    if (def_name && def_name[0]) {
+        wcsncpy(file_buf, def_name, 1023);
+        file_buf[1023] = L'\0';
+    }
+
     GigaOFNW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = (DWORD)sizeof(ofn);
     ofn.hwndOwner = GetActiveWindow();
-    ofn.lpstrFilter = L"Audio Files (*.wav;*.mp3;*.ogg;*.flac)\0*.wav;*.mp3;*.ogg;*.flac\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFilter = filter;
     ofn.nFilterIndex = 1;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = 1024;
-    ofn.lpstrTitle = L"Select Soundboard Audio File";
-    ofn.Flags = 0x00001000 /*OFN_FILEMUSTEXIST*/ | 0x00000800 /*OFN_PATHMUSTEXIST*/ | 0x00000008 /*OFN_NOCHANGEDIR*/;
+    ofn.lpstrTitle = title;
+    ofn.lpstrDefExt = def_ext;
+    ofn.Flags = is_save
+        ? (0x00080000u /*OFN_EXPLORER*/ | 0x00000002u /*OFN_OVERWRITEPROMPT*/ | 0x00000008u /*OFN_NOCHANGEDIR*/)
+        : (0x00080000u /*OFN_EXPLORER*/ | 0x00001000u /*OFN_FILEMUSTEXIST*/ | 0x00000800u /*OFN_PATHMUSTEXIST*/ | 0x00000008u /*OFN_NOCHANGEDIR*/);
 
     int32_t n = 0;
     if (pfn(&ofn) && file_buf[0] != 0) {
@@ -2173,4 +2496,48 @@ int32_t giga_win_pick_audio_file(uint8_t *out, uint64_t cap) {
     }
     FreeLibrary(mod);
     return n;
+}
+
+int32_t giga_win_pick_audio_file(uint8_t *out, uint64_t cap) {
+    return run_comdlg_picker(
+        0,
+        L"Select Soundboard Audio File",
+        L"Audio Files (*.wav;*.mp3;*.ogg;*.flac;*.m4a)\0*.wav;*.mp3;*.ogg;*.flac;*.m4a\0All Files (*.*)\0*.*\0",
+        NULL, NULL, out, cap);
+}
+
+int32_t giga_win_pick_save_file(uint8_t *out_buf, uint64_t out_cap) {
+    return run_comdlg_picker(
+        1,
+        L"Export Configuration",
+        L"JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0",
+        L"json", L"giga_config.json", out_buf, out_cap);
+}
+
+int32_t giga_win_pick_open_json_file(uint8_t *out_buf, uint64_t out_cap) {
+    return run_comdlg_picker(
+        0,
+        L"Import Configuration",
+        L"JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0",
+        NULL, NULL, out_buf, out_cap);
+}
+
+int32_t giga_win_pick_image_file(uint8_t *out_buf, uint64_t out_cap) {
+    return run_comdlg_picker(
+        0,
+        L"Select Image File",
+        L"Image Files (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico\0All Files (*.*)\0*.*\0",
+        NULL, NULL, out_buf, out_cap);
+}
+
+int32_t giga_win_get_work_area(int32_t *out_xywh) {
+    if (!out_xywh) return 0;
+    RECT rc;
+    memset(&rc, 0, sizeof(rc));
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &rc, 0)) return 0;
+    out_xywh[0] = (int32_t)rc.left;
+    out_xywh[1] = (int32_t)rc.top;
+    out_xywh[2] = (int32_t)(rc.right - rc.left);
+    out_xywh[3] = (int32_t)(rc.bottom - rc.top);
+    return 1;
 }

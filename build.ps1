@@ -15,7 +15,7 @@ $gigaDir = Join-Path $root "GigaBlood"
 $gigaDist = Join-Path $gigaDir "dist"
 New-Item -ItemType Directory -Force -Path $gigaDist | Out-Null
 
-Write-Host "==> Building GIGA-BLOOD Mainline (100% Blood v0.0.28, cpu=$TargetCpu, zero C++/Rust required)..." -ForegroundColor Cyan
+Write-Host "==> Building GIGA-BLOOD Mainline (Blood v0.0.30, cpu=$TargetCpu)..." -ForegroundColor Cyan
 Push-Location $gigaDir
 try {
     $prevBloodCpu = $env:BLOOD_CPU
@@ -55,13 +55,15 @@ try {
 
 Copy-Item -Force (Join-Path $gigaDir "assets\giga.ico") (Join-Path $gigaDist "giga.ico")
 
-# Optional: rebuild legacy C++20 WASAPI/USB-IP driver DLL & DeepFilterNet 3 DLL only when explicitly requested
+# Optional or missing native plugin host / neural denoiser DLLs (VST3 + DeepFilterNet 3)
 $engSrc = Join-Path $root "BssAudioEngine"
 $engBld = Join-Path $engSrc "build"
 $cfgLower = $Configuration.ToLower()
 $dfDll = Join-Path $root "BssDeepFilter\target\$cfgLower\bss_deepfilter.dll"
+$vstHostDll = Join-Path $engBld "$Configuration\BssVstHost.dll"
+$vstScannerExe = Join-Path $engBld "$Configuration\BssVstScanner.exe"
 
-if ($BuildNativeDrivers) {
+if ($BuildNativeDrivers -or !(Test-Path $vstHostDll) -or !(Test-Path $vstScannerExe)) {
     $cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
     if (-not $cmake) {
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -71,33 +73,35 @@ if ($BuildNativeDrivers) {
             if (Test-Path $cand) { $cmake = $cand }
         }
     }
-    if (-not $cmake) { throw "CMake not found for -BuildNativeDrivers." }
+    if (-not $cmake) { throw "CMake not found for native VST3 host build." }
 
-    Write-Host "==> [Optional] Building BssDeepFilter DLL (cpu=$TargetCpu)..." -ForegroundColor Yellow
-    Push-Location (Join-Path $root "BssDeepFilter")
-    try {
-        $prevFlags = $env:RUSTFLAGS
-        $env:RUSTFLAGS = "-C target-cpu=$TargetCpu"
-        if ($Configuration -eq "Release") { cargo build --release } else { cargo build }
-        $env:RUSTFLAGS = $prevFlags
-        if ($LASTEXITCODE -ne 0) { throw "BssDeepFilter build failed" }
-    } finally {
-        Pop-Location
+    if ($BuildNativeDrivers -or !(Test-Path $dfDll)) {
+        Write-Host "==> Building BssDeepFilter DLL (cpu=$TargetCpu)..." -ForegroundColor Yellow
+        Push-Location (Join-Path $root "BssDeepFilter")
+        try {
+            $prevFlags = $env:RUSTFLAGS
+            $env:RUSTFLAGS = "-C target-cpu=$TargetCpu"
+            if ($Configuration -eq "Release") { cargo build --release } else { cargo build }
+            $env:RUSTFLAGS = $prevFlags
+            if ($LASTEXITCODE -ne 0) { throw "BssDeepFilter build failed" }
+        } finally {
+            Pop-Location
+        }
     }
 
-    Write-Host "==> [Optional] Building BssAudioEngine driver DLL ($Configuration x64)..." -ForegroundColor Yellow
+    Write-Host "==> Building BssVstHost.dll & BssVstScanner.exe ($Configuration x64)..." -ForegroundColor Yellow
     if (-not (Test-Path (Join-Path $engBld "CMakeCache.txt"))) {
         & $cmake -S $engSrc -B $engBld -A x64
         if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
     }
-    & $cmake --build $engBld --config $Configuration --parallel
-    if ($LASTEXITCODE -ne 0) { throw "BssAudioEngine build failed" }
+    & $cmake --build $engBld --config $Configuration --target BssVstHost BssVstScanner --parallel
+    if ($LASTEXITCODE -ne 0) { throw "BssVstHost/BssVstScanner build failed" }
 }
 
-# Stage prebuilt driver DLLs alongside Giga.exe if present locally
+# Stage native VST3 host, out-of-process VST3 scanner, and DeepFilterNet 3 DLL alongside Giga.exe
 foreach ($pair in @(
-    @((Join-Path $engBld "$Configuration\BssAudioEngine.dll"), "BssAudioEngine.dll"),
-    @((Join-Path $engBld "$Configuration\BssVstScanner.exe"), "BssVstScanner.exe"),
+    @($vstHostDll, "BssVstHost.dll"),
+    @($vstScannerExe, "BssVstScanner.exe"),
     @($dfDll, "bss_deepfilter.dll")
 )) {
     if (Test-Path $pair[0]) {

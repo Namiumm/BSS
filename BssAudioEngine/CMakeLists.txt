@@ -177,3 +177,25 @@ if(MSVC)
     target_compile_options(BssVstScanner PRIVATE /O2 /W3 /EHsc)
 endif()
 target_link_libraries(BssVstScanner PRIVATE ole32 user32 gdi32 shell32)
+
+# Standalone lightweight VST3 C-ABI host DLL (for GigaBlood / zero-C++ consumers)
+add_library(BssVstHost SHARED
+    src/vst3_host.cpp
+    src/vst3_host_capi.cpp
+)
+target_include_directories(BssVstHost PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(BssVstHost PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    _CRT_SECURE_NO_WARNINGS
+)
+if(MSVC)
+    target_compile_options(BssVstHost PRIVATE /O2 /W3 /EHsc /GL)
+    target_link_options(BssVstHost PRIVATE /LTCG /OPT:REF /OPT:ICF)
+endif()
+target_link_libraries(BssVstHost PRIVATE ole32 user32 gdi32 shell32)

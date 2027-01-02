@@ -1,8 +1,8 @@
-/// Pure-Blood v0.0.28 Real-Time Audio Engine Thread & Control Command Dispatcher.
-/// Runs `giga_core.MixerGraph` (7-stage Pro DSP, Spectral Voice Denoiser, 16-voice Soundboard,
-/// smoothed Matrix routing, C1 soft-clipper, Monitor bus, PPM meters, and 64-band RTA) directly
-/// on a dedicated MMCSS `Pro Audio` OS thread at 2.00 ms quantum (`96 frames @ 48 kHz`) —
-/// ZERO `BssAudioEngine.dll`, ZERO C++, ZERO Rust!
+/// Pure-Blood v0.0.30 Real-Time Audio Engine Thread & Control Command Dispatcher.
+/// Runs `giga_core.MixerGraph` (7-stage Pro DSP, DeepFilterNet 3 + Spectral Fallback Denoiser,
+/// VST3 Plugin Slots 0..3, 16-voice Soundboard, smoothed Matrix routing, C1 soft-clipper,
+/// Monitor bus, PPM meters, 64-band RTA, and Opt-In Flight Recorder Telemetry) directly
+/// on a dedicated MMCSS `Pro Audio` OS thread at 2.00 ms quantum (`96 frames @ 48 kHz`).
 namespace giga
 
 pub enum AudioCmd {
@@ -26,6 +26,7 @@ pub enum AudioCmd {
         fi: f32
         fo: f32
     }
+    UnloadPad { pad_id: i32 }
     SoundTrigger { pad_id: i32 }
     SoundStop { pad_id: i32 }
     SoundStopAll
@@ -90,19 +91,56 @@ pub fn send_audio_cmd(cmd_ch: std.sync.Channel<AudioCmd>, move cmd: AudioCmd) {
     let _ = std.sync.Channel.try_send<AudioCmd>(cmd_ch, move cmd)
 }
 
+pub fn compute_waveform_info(pad_id: i32, pcm: [f32], sr: u64, num_peaks: u64) -> giga_model.PadWaveformInfo {
+    let total_frames = pcm.len() / 2
+    let n_bins = if num_peaks == 0 { 128u64 } else if num_peaks > 512 { 512u64 } else { num_peaks }
+    if total_frames == 0 || sr == 0 {
+        return giga_model.PadWaveformInfo { pad_id, duration_sec: 0.0, peaks: Vec.filled<f32>(n_bins, 0.0) }
+    }
+    let peaks = Vec.filled<f32>(n_bins, 0.0)
+    for b in 0u64..n_bins {
+        let s = (b * total_frames) / n_bins
+        let e_raw = ((b + 1) * total_frames) / n_bins
+        let e = std.num.min(if e_raw > s { e_raw } else { s + 1 }, total_frames)
+        let step = std.num.max(1u64, (e - s) / 64)
+        let pk: f32 = 0.0
+        let f = s
+        while f < e {
+            let a = std.f32.max(giga_core.abs_f32(pcm[f * 2]), giga_core.abs_f32(pcm[f * 2 + 1]))
+            if a > pk { pk = a }
+            f += step
+        }
+        peaks[b] = giga_core.clamp_f32(pk, 0.0, 1.0)
+    }
+    giga_model.PadWaveformInfo {
+        pad_id,
+        duration_sec: total_frames.to_f32() / sr.to_f32(),
+        peaks,
+    }
+}
+
 /// Decodes a soundboard audio file on the control thread (Pure-Blood RIFF/WAV first,
-/// Media Foundation fallback for MP3/OGG/FLAC/M4A) and moves PCM into the Pure-Blood audio thread.
+/// Media Foundation fallback up to 5 minutes for MP3/OGG/FLAC/M4A), caches its waveform peaks,
+/// and moves PCM into the Pure-Blood audio thread.
 pub fn load_soundboard_pad_to_blood(
     cmd_ch: std.sync.Channel<AudioCmd>,
     pad: giga_model.SoundPadModel,
+    mut wf_cache: Map<i32, giga_model.PadWaveformInfo>,
 ) needs { std.sys.Fs, giga_bridge.NativeWin } {
-    if pad.file_path.is_empty() { return }
+    if pad.file_path.is_empty() {
+        let _ = wf_cache.remove(pad.id)
+        return
+    }
 
     // 1. Try pure-Blood RIFF/WAV decode first (zero OS COM overhead!)
     let raw_opt: Option<Vec<u8>> = try std.sys.Fs.read(pad.file_path)
+    let file_size: u64 = 0
     if raw_opt is .Some(raw_bytes) {
+        file_size = raw_bytes.len()
         let wav_dec = giga_core.decode_wav_stereo_f32(raw_bytes)
         if wav_dec is .Some((pcm, sr)) {
+            let wf = compute_waveform_info(pad.id, pcm, sr, 128u64)
+            wf_cache.insert(pad.id, wf)
             send_audio_cmd(cmd_ch, AudioCmd.LoadPadPcm {
                 pad_id: pad.id,
                 pcm,
@@ -118,15 +156,23 @@ pub fn load_soundboard_pad_to_blood(
         }
     }
 
-    // 2. Compressed format (MP3/OGG/FLAC/M4A) -> minimal C11 Media Foundation decoder
+    // 2. Compressed format (MP3/OGG/FLAC/M4A) -> C11 Media Foundation decoder (up to 5 min!)
     let pb = std.bytes.of_str(pad.file_path)
-    let max_floats: u64 = 48000u64 * 2u64 * 30u64 // up to 30s stereo per pad
+    let init_secs: u64 = if file_size > 1_200_000u64 { 300u64 } else { 60u64 }
+    let max_floats: u64 = 48000u64 * 2u64 * init_secs
     let buf = Vec.filled<f32>(max_floats, 0.0)
     let sr_out: [i32; 1] = [48000]
     let got = giga_bridge.NativeWin.os_mf_decode_file(pb, pb.len(), mut buf, max_floats, mut sr_out)
+    if got > 0 && got.to_u64() >= max_floats && init_secs < 300u64 {
+        let cap5m: u64 = 48000u64 * 2u64 * 300u64
+        buf = Vec.filled<f32>(cap5m, 0.0)
+        got = giga_bridge.NativeWin.os_mf_decode_file(pb, pb.len(), mut buf, cap5m, mut sr_out)
+    }
     if got > 0 {
         let pcm = buf.slice(0u64, got.to_u64())
         let sr = if sr_out[0] >= 8000 && sr_out[0] <= 384000 { sr_out[0].to_u64() } else { 48000u64 }
+        let wf = compute_waveform_info(pad.id, pcm, sr, 128u64)
+        wf_cache.insert(pad.id, wf)
         send_audio_cmd(cmd_ch, AudioCmd.LoadPadPcm {
             pad_id: pad.id,
             pcm,
@@ -144,15 +190,75 @@ pub fn load_soundboard_pad_to_blood(
 pub fn sync_soundboard_pads_blood(
     cmd_ch: std.sync.Channel<AudioCmd>,
     cfg: giga_model.MixerConfig,
+    mut wf_cache: Map<i32, giga_model.PadWaveformInfo>,
 ) needs { std.sys.Fs, giga_bridge.NativeWin } {
     for i in 0u64..cfg.sound_pads.len() {
         if !cfg.sound_pads[i].file_path.is_empty() {
-            load_soundboard_pad_to_blood(cmd_ch, cfg.sound_pads[i])
+            load_soundboard_pad_to_blood(cmd_ch, cfg.sound_pads[i], mut wf_cache)
         }
     }
 }
 
+pub fn sync_vst3_plugins(cfg: giga_model.MixerConfig) needs { giga_bridge.NativeWin } {
+    let sr = if cfg.settings.sample_rate >= 8000 { cfg.settings.sample_rate } else { 48000 }
+    let bf = if cfg.settings.buffer_frames >= 64 { cfg.settings.buffer_frames } else { 96 }
+    for ci in 0u64..cfg.channels.len() {
+        let ch = cfg.channels[ci]
+        for vi in 0u64..ch.vst_slots.len() {
+            let s = ch.vst_slots[vi]
+            if s.slot_index < 0 || s.slot_index > 3 || s.path.is_empty() { continue }
+            if giga_bridge.vst3_add_slot(ch.id, s.slot_index, s.path, s.class_id_hex, sr, bf) {
+                if !s.state_b64.is_empty() {
+                    let _ = giga_bridge.vst3_set_state_b64(ch.id, s.slot_index, s.state_b64)
+                }
+                let _ = giga_bridge.NativeWin.os_vst3_set_bypass(ch.id, s.slot_index, if s.bypassed { 1 } else { 0 })
+            }
+        }
+    }
+}
+
+pub fn sync_direct_session_volumes(cfg: giga_model.MixerConfig) needs { giga_bridge.NativeWin } {
+    let mon_mix = cfg.monitor_mix_id
+    for ci in 0u64..cfg.channels.len() {
+        let ch = cfg.channels[ci]
+        if ch.source_type != 0 && ch.source_type != 4 { continue }
+        let cell_opt = giga_model.find_cell(cfg, ch.id, mon_mix)
+        let eff_vol = ch.master_volume
+        let eff_muted = ch.muted
+        if cell_opt is .Some(c) {
+            if !c.routed || c.muted {
+                eff_muted = true
+            } else {
+                eff_vol = giga_core.clamp_f32(ch.master_volume * c.volume, 0.0, 1.0)
+            }
+        }
+        giga_bridge.NativeWin.eng_cap_set_direct_vol(ch.id, eff_vol, if eff_muted { 1 } else { 0 })
+    }
+}
+
 priv fn apply_config_to_mixer(mut mixer: giga_core.MixerGraph, cfg: giga_model.MixerConfig) {
+    // Remove channels that no longer exist in cfg
+    let keep_chs = Vec.new<i32>()
+    for i in 0u64..cfg.channels.len() { keep_chs.push(cfg.channels[i].id) }
+    let to_rm_ch = Vec.new<i32>()
+    for i in 0u64..mixer.channels.len() {
+        if !keep_chs.contains(mixer.channels[i].id) { to_rm_ch.push(mixer.channels[i].id) }
+    }
+    for i in 0u64..to_rm_ch.len() {
+        giga_core.mixer_remove_channel(mut mixer, to_rm_ch[i])
+    }
+
+    // Remove mixes that no longer exist in cfg
+    let keep_mxs = Vec.new<i32>()
+    for i in 0u64..cfg.mixes.len() { keep_mxs.push(cfg.mixes[i].id) }
+    let to_rm_mx = Vec.new<i32>()
+    for i in 0u64..mixer.mixes.len() {
+        if !keep_mxs.contains(mixer.mixes[i].id) { to_rm_mx.push(mixer.mixes[i].id) }
+    }
+    for i in 0u64..to_rm_mx.len() {
+        giga_core.mixer_remove_mix(mut mixer, to_rm_mx[i])
+    }
+
     for i in 0u64..cfg.channels.len() {
         let ch = cfg.channels[i]
         giga_core.mixer_upsert_channel(mut mixer, ch.id, ch.source_type, ch.master_volume, ch.muted)
@@ -176,7 +282,7 @@ priv fn apply_config_to_mixer(mut mixer: giga_core.MixerGraph, cfg: giga_model.M
     giga_core.mixer_set_monitor(mut mixer, cfg.monitor_mix_id, cfg.monitor_volume, cfg.monitor_muted)
 }
 
-priv fn apply_audio_cmd(mut mixer: giga_core.MixerGraph, cmd: AudioCmd) -> bool {
+priv fn apply_audio_cmd(mut mixer: giga_core.MixerGraph, cmd: AudioCmd) -> bool needs { giga_bridge.NativeWin } {
     match cmd {
         AudioCmd.SyncConfig { cfg } => {
             apply_config_to_mixer(mut mixer, cfg)
@@ -189,6 +295,8 @@ priv fn apply_audio_cmd(mut mixer: giga_core.MixerGraph, cmd: AudioCmd) -> bool 
         }
         AudioCmd.RemoveChannel { ch_id } => {
             giga_core.mixer_remove_channel(mut mixer, ch_id)
+            giga_bridge.NativeWin.os_df3_free_channel(ch_id)
+            giga_bridge.NativeWin.os_vst3_remove_channel(ch_id)
             true
         }
         AudioCmd.SetChannelVol { ch_id, vol, muted } => {
@@ -197,6 +305,9 @@ priv fn apply_audio_cmd(mut mixer: giga_core.MixerGraph, cmd: AudioCmd) -> bool 
         }
         AudioCmd.SetChannelDsp { ch_id, dsp } => {
             let _ = giga_core.mixer_set_channel_dsp(mut mixer, ch_id, model_dsp_to_core(dsp))
+            if !dsp.noise_supp_enabled || dsp.master_bypass {
+                giga_bridge.NativeWin.os_df3_reset_channel(ch_id)
+            }
             true
         }
         AudioCmd.UpsertMix { m } => {
@@ -226,6 +337,10 @@ priv fn apply_audio_cmd(mut mixer: giga_core.MixerGraph, cmd: AudioCmd) -> bool 
             let _ = giga_core.soundboard_load_pcm(mut mixer.soundboard, pad_id, pcm, sr, vol, mode, ts, te, fi, fo)
             true
         }
+        AudioCmd.UnloadPad { pad_id } => {
+            let _ = giga_core.soundboard_unload_pad(mut mixer.soundboard, pad_id)
+            true
+        }
         AudioCmd.SoundTrigger { pad_id } => {
             let _ = giga_core.soundboard_trigger(mut mixer.soundboard, pad_id)
             true
@@ -243,8 +358,8 @@ priv fn apply_audio_cmd(mut mixer: giga_core.MixerGraph, cmd: AudioCmd) -> bool 
 }
 
 /// Real-Time Pure-Blood Audio Engine Thread (`2.00 ms / 96 frames @ 48 kHz`, MMCSS `Pro Audio`).
-/// Owns `giga_core.MixerGraph` exclusively; communicates via lock-free `Channel<AudioCmd>`,
-/// lock-free C11 fast-command ring, and lock-free meter/telemetry snapshots.
+/// Owns `giga_core.MixerGraph` exclusively; runs DeepFilterNet 3 + 7-stage DSP + VST3 slots 0..3 +
+/// 16-voice Soundboard + Matrix + Monitor + Opt-In Flight Recorder Telemetry.
 pub fn run_blood_audio_loop(
     cmd_ch: std.sync.Channel<AudioCmd>,
     initial_cfg: giga_model.MixerConfig,
@@ -274,13 +389,15 @@ pub fn run_blood_audio_loop(
     let fc_fl: [i32; 1] = [0]
     let spec_bins: [f32; 64] = [-90.0; 64]
 
+    giga_bridge.NativeWin.os_telemetry_init(sr, bf)
     giga_bridge.NativeWin.os_rt_enter(sr, bf)
     defer giga_bridge.NativeWin.os_rt_leave()
 
     let running = true
     let cpu_ema: f32 = 0.0
-    let xrun_count: u32 = 0
+    let rt_xrun_count: u32 = 0
     let pub_tick: u64 = 0
+    let prev_tick_us: u64 = 0
 
     // Publish initial live state immediately so `giga status` sees `running=true` on boot!
     giga_bridge.NativeWin.os_publish_telemetry(0.0, lat_ms, sr, bf, 0u64, 0u32, 0, 0, 0, 1, 0u64)
@@ -331,6 +448,12 @@ pub fn run_blood_audio_loop(
         if !running { break }
 
         let t0 = giga_bridge.NativeWin.os_qpc_now_us()
+        let jitter_us: f32 = if prev_tick_us > 0 && t0 > prev_tick_us {
+            ((t0 - prev_tick_us).to_f64() - block_budget_us).to_f32()
+        } else {
+            0.0
+        }
+        prev_tick_us = t0
 
         // 3. Pull live hardware/virtual audio into each Pure-Blood channel buffer (zero-copy!)
         let any_input = false
@@ -341,11 +464,66 @@ pub fn run_blood_audio_loop(
                 if got != 0 { any_input = true }
             }
         }
+        let t_cap1 = giga_bridge.NativeWin.os_qpc_now_us()
+        let cap_us = (t_cap1 - t0).to_f32()
 
-        // 4. Execute 100% Pure-Blood DSP + Voice Denoiser + Soundboard + Matrix + Clipguard + Monitor!
-        giga_core.mixer_process_block(mut mixer, frames)
+        // 4. Per-Channel Pipeline: Soundboard + DeepFilterNet 3 + 7-Stage Blood DSP + VST3 Slots 0..3 + Fader + Meter
+        let dsp_us_acc: f32 = 0.0
+        let vst_us_acc: f32 = 0.0
+        let slowest_ch_id: i32 = 0
+        let slowest_ch_us: f32 = 0.0
+        let any_ch_audio = false
 
-        // 5. Push Pure-Blood mixed buses straight to WASAPI Render DACs & Virtual USB Mics!
+        for ci in 0u64..mixer.channels.len() {
+            let ch_t0 = giga_bridge.NativeWin.os_qpc_now_us()
+            let ch_id = mixer.channels[ci].id
+            let has_vst = giga_bridge.NativeWin.os_vst3_channel_has_active(ch_id) != 0
+            let (pre, run_fx) = giga_core.mixer_channel_begin(mut mixer, ci, frames, has_vst)
+            if run_fx {
+                let t_d0 = giga_bridge.NativeWin.os_qpc_now_us()
+                let want_ns = mixer.channels[ci].dsp.params.noise_supp_enabled
+                    && !mixer.channels[ci].dsp.params.master_bypass
+                    && mixer.channels[ci].dsp.params.noise_strength > 0.01
+                if want_ns {
+                    let df3_ok = giga_bridge.NativeWin.os_df3_process_channel(
+                        ch_id,
+                        mut mixer.channels[ci].audio_buf,
+                        frames,
+                        sr,
+                        mixer.channels[ci].dsp.params.noise_strength,
+                        if mixer.channels[ci].dsp.prefer_mono { 1 } else { 0 },
+                    )
+                    giga_core.dsp_set_external_ns(mut mixer.channels[ci].dsp, df3_ok != 0)
+                } else {
+                    giga_core.dsp_set_external_ns(mut mixer.channels[ci].dsp, false)
+                }
+                giga_core.dsp_process(mut mixer.channels[ci].dsp, mut mixer.channels[ci].audio_buf, frames)
+                let t_d1 = giga_bridge.NativeWin.os_qpc_now_us()
+                dsp_us_acc += (t_d1 - t_d0).to_f32()
+
+                if has_vst {
+                    let _ = giga_bridge.NativeWin.os_vst3_process_channel(ch_id, mut mixer.channels[ci].audio_buf, frames)
+                    let t_v1 = giga_bridge.NativeWin.os_qpc_now_us()
+                    vst_us_acc += (t_v1 - t_d1).to_f32()
+                }
+            }
+            if giga_core.mixer_channel_finish(mut mixer, ci, frames, pre) {
+                any_ch_audio = true
+            }
+            let ch_dt = (giga_bridge.NativeWin.os_qpc_now_us() - ch_t0).to_f32()
+            if ch_dt > slowest_ch_us {
+                slowest_ch_us = ch_dt
+                slowest_ch_id = ch_id
+            }
+        }
+
+        // 5. Matrix Routing, Mix Master, C1 Clipguard, and Monitor Bus
+        let t_mix0 = giga_bridge.NativeWin.os_qpc_now_us()
+        giga_core.mixer_process_mixes_and_monitor(mut mixer, frames, any_ch_audio)
+        let t_mix1 = giga_bridge.NativeWin.os_qpc_now_us()
+        let mix_us = (t_mix1 - t_mix0).to_f32()
+
+        // 6. Push Pure-Blood mixed buses straight to WASAPI Render DACs & Virtual USB Mics!
         for mi in 0u64..mixer.mixes.len() {
             let mix_id = mixer.mixes[mi].id
             giga_bridge.NativeWin.os_render_push_mix(mix_id, mixer.mixes[mi].mix_buf, frames)
@@ -353,11 +531,28 @@ pub fn run_blood_audio_loop(
         }
         giga_bridge.NativeWin.os_render_push_monitor(mixer.monitor_buf, frames)
 
-        let dt_us = giga_bridge.NativeWin.os_qpc_now_us() - t0
+        let t_end = giga_bridge.NativeWin.os_qpc_now_us()
+        let ren_us = (t_end - t_mix1).to_f32()
+        let dt_us = t_end - t0
         let pct = ((dt_us.to_f64() / block_budget_us) * 100.0).to_f32()
         cpu_ema = cpu_ema * 0.92 + pct * 0.08
 
-        // 6. Publish lock-free telemetry, meters, pad states, and on-demand RTA every 8 blocks (~16 ms = 60 Hz!)
+        let total_xruns = rt_xrun_count + giga_bridge.NativeWin.eng_render_xrun_count()
+        giga_bridge.NativeWin.os_telemetry_record_block(
+            mixer.telemetry.total_blocks,
+            dt_us.to_f32(),
+            jitter_us,
+            cap_us,
+            dsp_us_acc,
+            vst_us_acc,
+            mix_us,
+            ren_us,
+            slowest_ch_id,
+            slowest_ch_us,
+            total_xruns,
+        )
+
+        // 7. Publish lock-free telemetry, meters, pad states, and on-demand RTA every 8 blocks (~16 ms = 60 Hz!)
         pub_tick += 1
         if (pub_tick & 7u64) == 0u64 {
             let cap_cnt = giga_bridge.NativeWin.os_cap_active_count()
@@ -368,7 +563,7 @@ pub fn run_blood_audio_loop(
                 sr,
                 bf,
                 mixer.telemetry.total_blocks,
-                xrun_count,
+                total_xruns,
                 cap_cnt,
                 ren_cnt,
                 mixer.telemetry.active_soundboard_voices.to_i32(),
@@ -416,10 +611,11 @@ pub fn run_blood_audio_loop(
             }
         }
 
-        // 7. Hybrid high-res wait until exact 2.00 ms deadline (0.0% spin when idle!)
+        // 8. Hybrid high-res wait until exact 2.00 ms deadline (0.0% spin when idle!)
         let active_now = any_input || mixer.telemetry.idle_blocks < 100u64 || mixer.telemetry.active_soundboard_voices > 0u64
-        xrun_count = giga_bridge.NativeWin.os_rt_wait_tick(if active_now { 1 } else { 0 })
+        rt_xrun_count = giga_bridge.NativeWin.os_rt_wait_tick(if active_now { 1 } else { 0 })
     }
 
-    giga_bridge.NativeWin.os_publish_telemetry(0.0, lat_ms, sr, bf, mixer.telemetry.total_blocks, xrun_count, 0, 0, 0, 0, mixer.telemetry.idle_blocks)
+    let final_xruns = rt_xrun_count + giga_bridge.NativeWin.eng_render_xrun_count()
+    giga_bridge.NativeWin.os_publish_telemetry(0.0, lat_ms, sr, bf, mixer.telemetry.total_blocks, final_xruns, 0, 0, 0, 0, mixer.telemetry.idle_blocks)
 }

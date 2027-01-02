@@ -1049,3 +1049,49 @@ test "28: Zero-allocation @budget proof across full Pure-Blood MixerGraph + Pro 
     assert m.telemetry.total_blocks == 1
     assert peak_of(m.monitor_buf[0u64..192u64]) > 0.0
 }
+
+// 29. Parity Regression: Soundboard unload pad stops voices and removes pad cleanly
+test "29: Soundboard unload_pad stops active voices and preserves remaining pads" {
+    let sb = soundboard_new(48000)
+    let pcm1 = make_sine_stereo(2400, 440.0, 48000.0, 0.5, false, 0)
+    let pcm2 = make_sine_stereo(2400, 880.0, 48000.0, 0.5, false, 0)
+    assert soundboard_load_pcm(mut sb, 1, pcm1, 48000, 1.0, PLAY_OVERLAP, 0.0, 0.0, 0.0, 0.0)
+    assert soundboard_load_pcm(mut sb, 2, pcm2, 48000, 1.0, PLAY_OVERLAP, 0.0, 0.0, 0.0, 0.0)
+    assert soundboard_trigger(mut sb, 1)
+    assert soundboard_trigger(mut sb, 2)
+    assert sb.active_voice_count == 2
+
+    assert soundboard_unload_pad(mut sb, 1)
+    assert !soundboard_unload_pad(mut sb, 1)
+    assert sb.pads.len() == 1
+    assert sb.pads[0].pad_id == 2
+    assert sb.active_voice_count == 1
+}
+
+// 30. Parity Regression: MIXER_SRC_SOUNDBOARD enum alignment, external DF3 handoff, and slider taper
+test "30: MIXER_SRC_SOUNDBOARD==3, external DF3 handoff, and slider_to_gain parity" {
+    assert MIXER_SRC_RENDER_LOOPBACK == 2
+    assert MIXER_SRC_SOUNDBOARD == 3
+    assert abs_f32(slider_to_gain(0.0)) < 1.0e-6
+    assert abs_f32(slider_to_gain(1.0) - 1.0) < 1.0e-5
+    assert slider_to_gain(1.5) > 2.2 && slider_to_gain(1.5) < 2.3
+
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, 48000.0)
+    dsp_set_external_ns(mut dsp, true)
+    let p = dsp_default_params()
+    p.noise_supp_enabled = true
+    p.high_pass_hz = 120.0
+    p.noise_strength = 1.0
+    dsp_set_params(mut dsp, p)
+    assert dsp_has_active_fx(dsp)
+
+    // With external DF3 active, HPF still cuts 35 Hz rumble while 1 kHz passes cleanly
+    let rumble = make_sine_stereo(4800, 35.0, 48000.0, 0.5, false, 0)
+    dsp_process(mut dsp, mut rumble, 4800)
+    assert rms_of(rumble, 1000) < 0.05
+    let tone = make_sine_stereo(4800, 1000.0, 48000.0, 0.4, false, 0)
+    let before = rms_of(tone, 1000)
+    dsp_process(mut dsp, mut tone, 4800)
+    assert abs_f32(rms_of(tone, 1000) - before) < 0.05
+}
