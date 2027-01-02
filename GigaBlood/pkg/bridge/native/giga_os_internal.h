@@ -267,7 +267,8 @@ static inline uint64_t giga_rs_flush_to_bypass(GigaResampler *rs, float *out_s, 
     uint64_t out_n = 0;
     if (rs->has_history && out_s && max_out > 0) {
         double pos = rs->frac;
-        while (pos < 2.95 && out_n < max_out) {
+        // Stop at <= 2.50 so we never emit a duplicated h[2] sample when the next bypass sample (3.0) is closer!
+        while (pos <= 2.50 && out_n < max_out) {
             int64_t i1 = (int64_t)floor(pos);
             if (i1 < 0) i1 = 0;
             if (i1 > 2) i1 = 2;

@@ -502,7 +502,7 @@ static DWORD WINAPI render_thread_fn(LPVOID param) {
         int fast_period = (actual_period_ms <= 4u);
 
         // Period-aware buffers: ultra-low-latency for wired WaveRT (<=4ms) AND crackle-free for 10ms+ / BT headsets!
-        uint64_t min_prime        = (uint64_t)eng_sr * (fast_period ? 4u  : 16u) / 1000u;
+        uint64_t min_prime        = (uint64_t)eng_sr * (fast_period ? 6u  : 16u) / 1000u;
         uint64_t target_fill      = (uint64_t)eng_sr * (fast_period ? 8u  : 24u) / 1000u;
         uint64_t low_thresh       = (uint64_t)eng_sr * (fast_period ? 3u  : 10u) / 1000u;
         uint64_t high_thresh      = (uint64_t)eng_sr * (fast_period ? 18u : 44u) / 1000u;
@@ -552,7 +552,9 @@ static DWORD WINAPI render_thread_fn(LPVOID param) {
             if (pad >= buf_frames) continue;
             if (!was_silent && pad >= max_desired_pad) continue;
 
-            UINT32 avail_out = (!was_silent && pad < max_desired_pad)
+            // Cap writes to max_desired_pad even on startup (was_silent==1) so the first write
+            // never drains the entire prime cushion out of slot->ring and trips ASRC immediately!
+            UINT32 avail_out = (pad < max_desired_pad)
                 ? ((buf_frames - pad < max_desired_pad - pad) ? (buf_frames - pad) : (max_desired_pad - pad))
                 : (buf_frames - pad);
             if (avail_out == 0) continue;
@@ -1579,7 +1581,8 @@ typedef struct {
     wchar_t  name[64];
 } GigaProcNode;
 
-static GigaProcNode g_disc_procs[512];
+#define GIGA_MAX_DISC_PROCS 1024
+static GigaProcNode g_disc_procs[GIGA_MAX_DISC_PROCS];
 static int          g_disc_proc_cnt = 0;
 
 static void refresh_disc_proc_tree(void) {
@@ -1590,7 +1593,7 @@ static void refresh_disc_proc_tree(void) {
     pe.dwSize = sizeof(pe);
     if (Process32FirstW(hSnap, &pe)) {
         do {
-            if (pe.th32ProcessID != 0 && g_disc_proc_cnt < 512) {
+            if (pe.th32ProcessID != 0 && g_disc_proc_cnt < GIGA_MAX_DISC_PROCS) {
                 g_disc_procs[g_disc_proc_cnt].pid = pe.th32ProcessID;
                 g_disc_procs[g_disc_proc_cnt].ppid = pe.th32ParentProcessID;
                 wcsncpy(g_disc_procs[g_disc_proc_cnt].name, pe.szExeFile, 63);
@@ -1815,23 +1818,19 @@ static void run_discovery_pass(void) {
         }
     }
 
-    // 3b. Map Apps-channel claimed process names -> target USB sink endpoint
-    typedef struct { wchar_t proc[64]; wchar_t target_ep[BSS_MAX_ID_STR]; } ClaimedProc;
-    static ClaimedProc claimed[256];
+    // 3b. Map Apps-channel claimed process names -> target USB sink endpoint (capacity 1024 across all channels!)
+    #define GIGA_MAX_CLAIMED_PROCS 1024
+    typedef struct { wchar_t proc[64]; int ch_idx; } ClaimedProc;
+    static ClaimedProc claimed[GIGA_MAX_CLAIMED_PROCS];
     int claimed_cnt = 0;
     for (int ci = 0; ci < GIGA_MAX_CHANNELS; ci++) {
         GigaChanBinding *b = &g_chans[ci];
         if (!b->in_use || b->source_type != GIGA_SRC_APPS) continue;
         for (int pi = 0; pi < b->proc_count; pi++) {
-            if (!b->proc_names[pi][0] || claimed_cnt >= 256) continue;
+            if (!b->proc_names[pi][0] || claimed_cnt >= GIGA_MAX_CLAIMED_PROCS) continue;
             wcsncpy(claimed[claimed_cnt].proc, b->proc_names[pi], 63);
             claimed[claimed_cnt].proc[63] = L'\0';
-            if (ch_has_usb[ci]) {
-                wcsncpy(claimed[claimed_cnt].target_ep, ch_usb_ep[ci], BSS_MAX_ID_STR - 1);
-                claimed[claimed_cnt].target_ep[BSS_MAX_ID_STR - 1] = L'\0';
-            } else {
-                claimed[claimed_cnt].target_ep[0] = L'\0';
-            }
+            claimed[claimed_cnt].ch_idx = ci;
             claimed_cnt++;
         }
     }
@@ -1851,14 +1850,19 @@ static void run_discovery_pass(void) {
             for (int c = 0; c < claimed_cnt; c++) {
                 if (proc_name_matches(s->processName, claimed[c].proc)) {
                     direct_claimed = 1;
-                    if (claimed[c].target_ep[0]) target_ep = claimed[c].target_ep;
+                    int cci = claimed[c].ch_idx;
+                    if (cci >= 0 && cci < GIGA_MAX_CHANNELS && ch_has_usb[cci]) {
+                        target_ep = ch_usb_ep[cci];
+                    }
                     break;
                 }
             }
             if (!direct_claimed) {
                 for (int c = 0; c < claimed_cnt; c++) {
-                    if (claimed[c].target_ep[0] && proc_ancestor_matches(s->processId, claimed[c].proc)) {
-                        target_ep = claimed[c].target_ep;
+                    int cci = claimed[c].ch_idx;
+                    if (cci >= 0 && cci < GIGA_MAX_CHANNELS && ch_has_usb[cci] &&
+                        proc_ancestor_matches(s->processId, claimed[c].proc)) {
+                        target_ep = ch_usb_ep[cci];
                         break;
                     }
                 }
@@ -2155,6 +2159,7 @@ static void run_discovery_pass(void) {
 
             // Determine which matched PIDs need Process Loopback (avoid double-audio echo in Direct Mode on mon_ep!)
             int need_pl[32];
+            int pl_want_cnt = 0;
             for (int m = 0; m < mcnt; m++) {
                 if (g_silent_sink[0]) {
                     need_pl[m] = 1;
@@ -2163,6 +2168,36 @@ static void run_discovery_pass(void) {
                     need_pl[m] = 0;
                 } else {
                     need_pl[m] = 1;
+                }
+                if (need_pl[m]) pl_want_cnt++;
+            }
+
+            // Deduplicate overlapping Process-Tree Loopbacks using our existing g_disc_procs snapshot
+            // (Electron apps like Discord.exe / Chrome spawn child audio processes under the same tree;
+            // INCLUDE_TARGET_PROCESS_TREE already captures descendants!)
+            if (pl_want_cnt > 1 && g_disc_proc_cnt > 0) {
+                for (int m = 0; m < mcnt; m++) {
+                    if (!need_pl[m]) continue;
+                    uint32_t cur = matched[m].pid;
+                    int covered_by_ancestor = 0;
+                    for (int depth = 0; depth < 8 && cur != 0; depth++) {
+                        uint32_t par = 0;
+                        for (int pi = 0; pi < g_disc_proc_cnt; pi++) {
+                            if (g_disc_procs[pi].pid == cur) { par = g_disc_procs[pi].ppid; break; }
+                        }
+                        if (par == 0 || par == cur) break;
+                        for (int o = 0; o < mcnt; o++) {
+                            if (o != m && need_pl[o] && matched[o].pid == par) {
+                                covered_by_ancestor = 1;
+                                break;
+                            }
+                        }
+                        if (covered_by_ancestor) break;
+                        cur = par;
+                    }
+                    if (covered_by_ancestor) {
+                        need_pl[m] = 0;
+                    }
                 }
             }
 
@@ -2384,14 +2419,19 @@ static uint64_t pull_one_cap(GigaCapStream *s, float *dst, uint64_t frames) {
 
     uint32_t cpm = (uint32_t)InterlockedCompareExchange(&s->capture_period_ms, 0, 0);
     int fast_period = (cpm > 0 && cpm <= 4u);
-    uint64_t target_fill = sr * (fast_period ? 6u : 10u) / 1000u;
-    if (target_fill < frames * 2u + 48u) target_fill = frames * 2u + 48u;
-    uint64_t low_thresh  = sr * (fast_period ? 3u : 5u) / 1000u;
-    uint64_t high_thresh = sr * (fast_period ? 14u : 22u) / 1000u;
-    uint64_t max_keep    = sr * (fast_period ? 35u : 45u) / 1000u;
+    // 10 ms capture streams (Process Loopback, 10 ms mics/loopbacks) deliver 480-frame bursts every 10 ms!
+    // Priming at 16 ms (768 f -> 2 packets = 960 f) with target=20 ms and low=6 ms guarantees ZERO 100 Hz
+    // underrun chops and ZERO ASRC hysteresis chatter across normal 10 ms burst sawtooth swings!
+    uint64_t min_prime   = sr * (fast_period ? 6u  : 16u) / 1000u;
+    if (min_prime < frames * 2u + 96u) min_prime = frames * 2u + 96u;
+    uint64_t target_fill = sr * (fast_period ? 8u  : 20u) / 1000u;
+    if (target_fill < min_prime) target_fill = min_prime;
+    uint64_t low_thresh  = sr * (fast_period ? 3u  : 6u)  / 1000u;
+    uint64_t high_thresh = sr * (fast_period ? 18u : 36u) / 1000u;
+    uint64_t max_keep    = sr * (fast_period ? 40u : 65u) / 1000u;
 
     if (!s->primed) {
-        if (avail < target_fill) return 0;
+        if (avail < min_prime) return 0;
         s->primed = 1;
         s->needs_fade_in = 1;
         s->drift_active = 0;

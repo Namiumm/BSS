@@ -558,3 +558,43 @@ test "fmt_1dp and round_vu format telemetry cleanly and snap VU micro-jitter" {
     assert giga_core.abs_f32(round_vu(0.509) - 0.5) < 1.0e-5
     assert giga_core.abs_f32(round_vu(1.25) - 1.0) < 1.0e-5
 }
+
+test "manual monitor output picker matches name/virtual/custom ID and excludes BSS own sinks" {
+    let s = AppState {
+        cfg: giga_model.create_default_config("dev_dig", "mic_1"),
+        devices: [
+            giga_model.AudioDeviceInfo { id: "dev_dig", name: "Digital Output (High Definition Audio Device)", sample_rate: 48000, channels: 2 },
+            giga_model.AudioDeviceInfo { id: "dev_hp", name: "Headphones (WH-1000XM6)", sample_rate: 48000, channels: 2, is_default: true },
+            giga_model.AudioDeviceInfo { id: "dev_sonar", name: "SteelSeries Sonar - Gaming", is_virtual: true, sample_rate: 48000, channels: 2 },
+            giga_model.AudioDeviceInfo { id: "dev_bss", name: "Discord (BSS Virtual Audio)", parent_id: "USB\\VID_1209&PID_B604\\001", is_virtual: true, sample_rate: 48000, channels: 2 },
+        ],
+    }
+
+    assert is_bss_own_virtual_device(s.devices[3])
+    assert !is_bss_own_virtual_device(s.devices[2])
+    assert !is_bss_own_virtual_device(s.devices[1])
+
+    // Substring match binds physical headset and syncs monitor mix output
+    s.tf_mon_dev.set("xm6")
+    apply_msg_pure(mut s, Msg.ApplyManualMonitorOutput)
+    assert s.cfg.monitor_device_id == "dev_hp"
+    assert s.cfg.preferred_monitor_device_id == "dev_hp"
+    assert s.cfg.mixes[0].output_device_ids.len() == 1u64
+    assert s.cfg.mixes[0].output_device_ids[0] == "dev_hp"
+    assert s.tf_mon_dev.value.is_empty()
+
+    // Non-BSS virtual output (e.g. SteelSeries Sonar) can be selected manually
+    s.tf_mon_dev.set("sonar")
+    apply_msg_pure(mut s, Msg.ApplyManualMonitorOutput)
+    assert s.cfg.monitor_device_id == "dev_sonar"
+
+    // Custom offline endpoint ID override binds verbatim
+    s.tf_mon_dev.set("{0.0.0.00000000}.{custom-output-guid}")
+    apply_msg_pure(mut s, Msg.ApplyManualMonitorOutput)
+    assert s.cfg.monitor_device_id == "{0.0.0.00000000}.{custom-output-guid}"
+
+    // ToggleShowAllOutputs flips cleanly
+    assert !s.show_all_outputs
+    apply_msg_pure(mut s, Msg.ToggleShowAllOutputs)
+    assert s.show_all_outputs
+}

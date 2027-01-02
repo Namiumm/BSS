@@ -246,6 +246,7 @@ typedef struct {
     int              sink_primed;
     int              sink_fade_in;
     int              sink_drift_active;
+    int              mic_primed;
     int              mic_fade_in;
 
     volatile LONG    sink_reset_pending;
@@ -727,6 +728,7 @@ static void slot_read_pcm16(UsbSlot *sl, uint8_t *out, uint32_t bytes, float *fb
     if (!sl || !sl->ring) return;
     if (InterlockedExchange(&sl->mic_reset_pending, 0) != 0) {
         giga_ring_clear_consumer(sl->ring);
+        sl->mic_primed = 0;
         sl->mic_fade_in = 1;
     }
     uint64_t frames = bytes / 4u;
@@ -738,8 +740,18 @@ static void slot_read_pcm16(UsbSlot *sl, uint8_t *out, uint32_t bytes, float *fb
 
     uint64_t avail = giga_ring_avail_read(sl->ring);
     if (avail == 0) {
+        sl->mic_primed = 0;
         sl->mic_fade_in = 1;
         return;
+    }
+
+    // Prime cushion (URB size + 8 ms = 864 frames for 10 ms ISO IN URBs) so virtual USB mics
+    // (Discord Mix / Stream Mic) never partial-underrun-chop on startup or 2ms/10ms phase jitter!
+    uint64_t mic_min_prime = frames + 384u;
+    if (!sl->mic_primed) {
+        if (avail < mic_min_prime) return;
+        sl->mic_primed = 1;
+        sl->mic_fade_in = 1;
     }
 
     // Excess latency trim (>2800 frames -> 960 frames) with smooth 64-sample overlap crossfade!
@@ -777,7 +789,7 @@ static void slot_read_pcm16(UsbSlot *sl, uint8_t *out, uint32_t bytes, float *fb
         sl->mic_fade_in = 0;
     }
     if (got < frames) {
-        // Smooth 48-sample fade-out on partial underrun
+        // Smooth 48-sample fade-out on partial underrun + re-prime cleanly
         uint64_t fade = (got < 48u) ? got : 48u;
         for (uint64_t i = 0; i < fade; i++) {
             uint64_t idx = got - fade + i;
@@ -785,6 +797,7 @@ static void slot_read_pcm16(UsbSlot *sl, uint8_t *out, uint32_t bytes, float *fb
             fbuf[idx * 2u] *= g;
             fbuf[idx * 2u + 1u] *= g;
         }
+        sl->mic_primed = 0;
         sl->mic_fade_in = 1;
     }
 
@@ -1789,6 +1802,7 @@ static int32_t enable_slot_common(int is_sink, int32_t id, const wchar_t *name) 
                 slot->sink_primed = 0;
                 slot->sink_fade_in = 1;
                 slot->sink_drift_active = 0;
+                slot->mic_primed = 0;
                 slot->mic_fade_in = 1;
                 slot->sink_reset_pending = 0;
                 slot->mic_reset_pending = 0;
@@ -1946,15 +1960,15 @@ int32_t giga_os_usb_ch_pull(int32_t ch_id, float *out_stereo, uint64_t frames) {
             return 0;
         }
 
-        // Safe prime cushion for usbaudio.sys 10ms ISO OUT URB bursts (NEVER underrun-chops!):
-        // target = 960 (20ms), low = 480 (10ms), high = 1920 (40ms), min_prime >= 720 (15ms)
-        const uint64_t target_fill = 960u;
-        const uint64_t low_drift   = 480u;
-        const uint64_t high_drift  = 1920u;
+        // Safe prime cushion for usbaudio.sys 10ms ISO OUT URB bursts (ZERO 100 Hz ASRC chatter & ZERO underrun-chops!):
+        // target = 1200 (25ms), low = 336 (7ms, well below 10ms sawtooth floor), high = 2160 (45ms), min_prime >= 960 (20ms)
+        const uint64_t target_fill = 1200u;
+        const uint64_t low_drift   = 336u;
+        const uint64_t high_drift  = 2160u;
         uint64_t min_prime = (eng_sr == 48000)
             ? (frames * 2u + 144u)
             : ((uint64_t)ceil((double)frames * (48000.0 / (double)eng_sr)) * 2u + 144u);
-        if (min_prime < 720u) min_prime = 720u;
+        if (min_prime < 960u) min_prime = 960u;
 
         if (!sl->sink_primed) {
             if (alt_active && avail < min_prime) {
@@ -1982,10 +1996,10 @@ int32_t giga_os_usb_ch_pull(int32_t ch_id, float *out_stereo, uint64_t frames) {
             return 0;
         }
 
-        // Extreme safety trim (>3600 frames = 75ms) with smooth 64-sample overlap crossfade!
+        // Extreme safety trim (>4080 frames = 85ms) with smooth 64-sample overlap crossfade!
         float fade_tail[64 * 2];
         uint64_t crossfade_len = 0;
-        if (avail > 3600u) {
+        if (avail > 4080u) {
             uint64_t excess = avail - target_fill;
             if (eng_sr == 48000) {
                 crossfade_len = (excess < 64u) ? excess : 64u;

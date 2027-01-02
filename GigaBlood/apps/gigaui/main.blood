@@ -46,6 +46,8 @@ pub enum Msg {
     SetMixVol { id: i32, vol: f32 }
     SelectMonitorMix { id: i32 }
     SelectMonitorDevice { dev_id: str }
+    ToggleShowAllOutputs
+    ApplyManualMonitorOutput
     SetSidetoneMuted { muted: bool }
     ToggleMonitorMute
     SetMonitorVol { vol: f32 }
@@ -219,6 +221,7 @@ pub struct AppState {
     pub mix_editor_open: bool = false
     pub mix_editor_id: i32 = 1
     pub monitor_picker_open: bool = false
+    pub show_all_outputs: bool = false
     pub mini_mixer_open: bool = false
     pub settings_subtab: u8 = 0u8
     pub selected_channel_id: i32 = 1
@@ -248,6 +251,7 @@ pub struct AppState {
     pub tf_sb_new_cat: ui.TextField = ui.TextField {}
     pub tf_vst_search: ui.TextField = ui.TextField {}
     pub tf_vst_dirs: ui.TextField = ui.TextField {}
+    pub tf_mon_dev: ui.TextField = ui.TextField {}
     pub flow_sel_kind: u8 = 0u8
     pub flow_sel_id: i32 = 0
     pub flow_sel_out_idx: u64 = 0u64
@@ -546,6 +550,39 @@ priv fn sync_pad_textfields(mut s: AppState, pad_id: i32) {
     }
 }
 
+pub fn is_bss_own_virtual_device(dev: giga_model.AudioDeviceInfo) -> bool {
+    let pid_low = std.text.ascii_lower_str(dev.parent_id)
+    if pid_low.contains("vid_1209&pid_b5") || pid_low.contains("vid_1209&pid_b6") {
+        return true
+    }
+    let nm_low = std.text.ascii_lower_str(dev.name)
+    nm_low.contains("bss virtual") || nm_low.contains("giga virtual")
+}
+
+priv fn apply_monitor_device_selection(mut s: AppState, dev_id: str) {
+    let old = s.cfg.monitor_device_id.clone()
+    s.cfg.monitor_device_id = dev_id.clone()
+    s.cfg.preferred_monitor_device_id = dev_id.clone()
+    for mi in 0u64..s.cfg.mixes.len() {
+        if s.cfg.mixes[mi].id == s.cfg.monitor_mix_id {
+            let m = s.cfg.mixes[mi].clone()
+            let replaced = false
+            for oi in 0u64..m.output_device_ids.len() {
+                if !old.is_empty() && std.text.eq_ignore_ascii_case(m.output_device_ids[oi], old) {
+                    m.output_device_ids[oi] = dev_id.clone()
+                    replaced = true
+                }
+            }
+            if !replaced && m.output_device_ids.len() <= 1u64 {
+                m.output_device_ids = [dev_id.clone()]
+            }
+            s.cfg.mixes[mi] = m
+            break
+        }
+    }
+    s.dirty = true
+}
+
 pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
     s.ui_rev = s.ui_rev.wrapping_add(1u64)
     s.idle_ticks = 0u64
@@ -799,27 +836,52 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
             s.dirty = true
         }
         Msg.SelectMonitorDevice { dev_id } => {
-            let old = s.cfg.monitor_device_id.clone()
-            s.cfg.monitor_device_id = dev_id.clone()
-            s.cfg.preferred_monitor_device_id = dev_id.clone()
-            for mi in 0u64..s.cfg.mixes.len() {
-                if s.cfg.mixes[mi].id == s.cfg.monitor_mix_id {
-                    let m = s.cfg.mixes[mi].clone()
-                    let replaced = false
-                    for oi in 0u64..m.output_device_ids.len() {
-                        if !old.is_empty() && std.text.eq_ignore_ascii_case(m.output_device_ids[oi], old) {
-                            m.output_device_ids[oi] = dev_id.clone()
-                            replaced = true
+            apply_monitor_device_selection(mut s, dev_id)
+        }
+        Msg.ToggleShowAllOutputs => {
+            s.show_all_outputs = !s.show_all_outputs
+        }
+        Msg.ApplyManualMonitorOutput => {
+            let raw = s.tf_mon_dev.value.trim()
+            if !raw.is_empty() {
+                let low = std.text.ascii_lower_str(raw)
+                let matched_id = ""
+                // 1. Exact ID or exact display name match (any non-capture, non-BSS-own output)
+                for di in 0u64..s.devices.len() {
+                    let dev = s.devices[di]
+                    if dev.is_capture || is_bss_own_virtual_device(dev) { continue }
+                    if std.text.eq_ignore_ascii_case(dev.id, raw) || std.text.eq_ignore_ascii_case(dev.name, raw) {
+                        matched_id = dev.id.clone()
+                        break
+                    }
+                }
+                // 2. Substring match on physical outputs first
+                if matched_id.is_empty() {
+                    for di in 0u64..s.devices.len() {
+                        let dev = s.devices[di]
+                        if dev.is_capture || dev.is_virtual || is_bss_own_virtual_device(dev) { continue }
+                        if std.text.ascii_lower_str(dev.name).contains(low) || std.text.ascii_lower_str(dev.id).contains(low) {
+                            matched_id = dev.id.clone()
+                            break
                         }
                     }
-                    if !replaced && m.output_device_ids.is_empty() {
-                        m.output_device_ids = [dev_id.clone()]
-                    }
-                    s.cfg.mixes[mi] = m
-                    break
                 }
+                // 3. Substring match on any non-BSS-own playback output (incl. Sonar/Virtual/Digital)
+                if matched_id.is_empty() {
+                    for di in 0u64..s.devices.len() {
+                        let dev = s.devices[di]
+                        if dev.is_capture || is_bss_own_virtual_device(dev) { continue }
+                        if std.text.ascii_lower_str(dev.name).contains(low) || std.text.ascii_lower_str(dev.id).contains(low) {
+                            matched_id = dev.id.clone()
+                            break
+                        }
+                    }
+                }
+                // 4. Direct endpoint ID override (allows pasting an exact Windows MMDevice ID even if currently offline)
+                let final_id = if !matched_id.is_empty() { matched_id } else { raw }
+                apply_monitor_device_selection(mut s, final_id)
+                s.tf_mon_dev.set("")
             }
-            s.dirty = true
         }
         Msg.ToggleMonitorMute => {
             s.cfg.monitor_muted = !s.cfg.monitor_muted
@@ -861,6 +923,8 @@ pub fn apply_msg_pure(mut s: AppState, msg: Msg) {
                 5u8 => { let _ = s.tf_sb_search.apply_change(change) }
                 6u8 => { let _ = s.tf_sb_new_cat.apply_change(change) }
                 7u8 => { let _ = s.tf_vst_search.apply_change(change) }
+                8u8 => { let _ = s.tf_vst_dirs.apply_change(change) }
+                9u8 => { let _ = s.tf_mon_dev.apply_change(change) }
                 _ => { let _ = s.tf_vst_dirs.apply_change(change) }
             }
         }
@@ -2861,7 +2925,9 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
     // --- 1. Header Row (Memoized: skipped 100% on meter ticks!) ---
     let hdr_stamp = stamp_mix(
         stamp_mix(stamp_mix(s.ui_rev, avail_w.to_u64()), s.devices.len()),
-        (if s.dirty { 1u64 } else { 0u64 }) | (if shrunk { 2u64 } else { 0u64 }),
+        (if s.dirty { 1u64 } else { 0u64 })
+            | (if shrunk { 2u64 } else { 0u64 })
+            | (if s.monitor_picker_open { 4u64 } else { 0u64 }),
     )
     if v.begin_memo("m_mx_hdr", hdr_stamp) is .Some(mg_hdr) {
         let page_title_st = v.style(ui.Style.plain().with_color(col_text_primary()).with_font(ui.Font.sized(hdr_pt, ui.FACE_BOLD)))
@@ -2876,6 +2942,15 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
             hover_bg: .Some(col_card_hover()),
             hover_border: .Some(ui.Color.from_rgb(0x46464Au32, 1.0)),
         })
+        let pill_active_st = v.style(ui.Style {
+            bg: .Some(col_teal_dim()),
+            border: .Some(col_teal()),
+            border_w: 1.0,
+            radius: 8.0,
+            pad: ui.Insets.xy(12.0, 0.0),
+            hover_bg: .Some(col_card_hover()),
+            hover_border: .Some(col_teal()),
+        })
 
         let mon_mix_nm = mix_name_by_id(s.cfg, s.cfg.monitor_mix_id)
         let mon_dev_nm = resolve_device_label(s.devices, s.cfg.monitor_device_id)
@@ -2885,7 +2960,7 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
 
             v.row("mx_hdr_r", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 v.stack("lst_mix_pill", ui.Box { w: .Hug, h: .Fixed { pt: ctrl_h } }) { mut v =>
-                    v.button_box("act", "", .Fill, .Fill, pill_st, .ToggleMonitorPicker)
+                    v.button_box("act", "", .Fill, .Fill, if s.monitor_picker_open { pill_active_st } else { pill_st }, .ToggleMonitorPicker)
                     v.row("in", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 6.0 }) { mut v =>
                         v.decorative()
                         v.text("p", "Listening to", pre_st)
@@ -2895,7 +2970,7 @@ priv fn draw_mixer_view(s: AppState, mut v: ui.View<Msg>, avail_w: f32, avail_h:
                 }
 
                 v.stack("lst_dev_pill", ui.Box { w: .Hug, h: .Fixed { pt: ctrl_h } }) { mut v =>
-                    v.button_box("act", "", .Fill, .Fill, pill_st, .ToggleMonitorPicker)
+                    v.button_box("act", "", .Fill, .Fill, if s.monitor_picker_open { pill_active_st } else { pill_st }, .ToggleMonitorPicker)
                     v.row("in", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 6.0 }) { mut v =>
                         v.decorative()
                         v.text("p", "on", pre_st)
@@ -6421,7 +6496,6 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
             let post_kind: u8 = 0u8
             let post_a: i32 = 0
             let post_b: i32 = 0
-            let post_text = ""
             match other {
                 Msg.ToggleChannelMute { id } | Msg.SetChannelVol { id, .. } => { post_kind = 1u8; post_a = id }
                 Msg.ToggleCellRoute { ch_id, mix_id } | Msg.ToggleCellMute { ch_id, mix_id } | Msg.SetCellVol { ch_id, mix_id, .. } => { post_kind = 2u8; post_a = ch_id; post_b = mix_id }
@@ -6435,7 +6509,7 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
                 | Msg.ToggleLimiter | Msg.SetLimiterCeiling { .. } | Msg.SetLimiterRelease { .. }
                 | Msg.ApplyStudioPreset { .. } | Msg.ApplyEqPreset { .. } | Msg.ApplyCompPreset { .. } | Msg.ApplyDeEsserPreset { .. } | Msg.PasteChannelFx { .. } => { post_kind = 4u8 }
                 Msg.SelectMonitorMix { .. } | Msg.ToggleMonitorMute | Msg.SetMonitorVol { .. } => { post_kind = 5u8 }
-                Msg.SelectMonitorDevice { dev_id } => { post_kind = 6u8; post_text = dev_id.clone() }
+                Msg.SelectMonitorDevice { .. } | Msg.ApplyManualMonitorOutput => { post_kind = 6u8 }
                 Msg.CreateChannel | Msg.DeleteChannel { .. } | Msg.CreateMix | Msg.DeleteMix { .. }
                 | Msg.CreatePad | Msg.DuplicatePad { .. } | Msg.ClearPadAudio { .. } | Msg.SetPadMode { .. }
                 | Msg.SetPadHotkeyPreset { .. } | Msg.SetPadBank { .. } | Msg.SetPadBankName { .. } | Msg.SetPadColor { .. }
@@ -6488,7 +6562,7 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
                 }
                 6u8 => {
                     let _ = giga_bridge.ipc_call_buf(giga_model.IpcEnvelope {
-                        op: "set_monitor", id_a: s.cfg.monitor_mix_id, val_f: s.cfg.monitor_volume, flag: s.cfg.monitor_muted, text_a: post_text,
+                        op: "set_monitor", id_a: s.cfg.monitor_mix_id, val_f: s.cfg.monitor_volume, flag: s.cfg.monitor_muted, text_a: s.cfg.monitor_device_id.clone(),
                     }, mut s.ipc_rx_buf, 120)
                     save_and_sync(mut s)
                 }
@@ -6522,6 +6596,7 @@ priv fn handle_live_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) 
                 }
                 13u8 => {
                     if s.monitor_picker_open && s.daemon_online {
+                        let _ = poll_live_state(mut s, true)
                         if giga_bridge.ipc_call_buf(giga_model.IpcEnvelope { op: "sidetone_get", text_a: s.cfg.monitor_device_id.clone() }, mut s.ipc_rx_buf, 120) is .Some(rep) {
                             s.sidetone_state = rep.code
                         }

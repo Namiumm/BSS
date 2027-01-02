@@ -396,19 +396,24 @@ pub fn draw_mix_editor_drawer(s: AppState, mut v: ui.View<Msg>) {
             }
 
             giga_card(mut v, "me_out_card", false) { mut v =>
-                v.text("me_ol", "PHYSICAL OUTPUT DEVICES", sec_st)
-                let any_phys = false
+                v.row("me_ol_r", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("me_ol", "OUTPUT DEVICES", sec_st)
+                    giga_btn(mut v, "me_all", if s.show_all_outputs { "All: ON" } else { "All Outputs" }, if s.show_all_outputs { .Teal } else { .Ghost }, .ToggleShowAllOutputs)
+                }
+                let any_out = false
                 for di in 0u64..s.devices.len() {
                     let dev = s.devices[di]
-                    if dev.is_capture || dev.is_virtual { continue }
-                    any_phys = true
+                    if dev.is_capture || is_bss_own_virtual_device(dev) { continue }
+                    if !s.show_all_outputs && dev.is_virtual { continue }
+                    any_out = true
                     let active = for oi in 0u64..m.output_device_ids.len() {
                         if std.text.eq_ignore_ascii_case(m.output_device_ids[oi], dev.id) { break true }
                     } else { false }
-                    ui.kit.switch(mut v, "me_dev_$di", flow_shorten(dev.name, 34u64), active, .ToggleMixOutputDevice { id: mid, dev_id: dev.id.clone() }, .Dark)
+                    let vtag = if dev.is_virtual { "[V] " } else { "" }
+                    ui.kit.switch(mut v, "me_dev_$di", "${vtag}${flow_shorten(dev.name, 31u64)}", active, .ToggleMixOutputDevice { id: mid, dev_id: dev.id.clone() }, .Dark)
                 }
-                if !any_phys {
-                    v.text("me_no_dev", "No physical playback devices detected.", muted_st)
+                if !any_out {
+                    v.text("me_no_dev", "No playback devices detected. Try 'All Outputs' or Refresh.", muted_st)
                 }
             }
 
@@ -470,21 +475,46 @@ pub fn draw_monitor_picker_drawer(s: AppState, mut v: ui.View<Msg>) {
                 ui.kit.switch(mut v, "mp_mut", "Mute Monitor Output", s.cfg.monitor_muted, .ToggleMonitorMute, .Dark)
             }
 
-            // 2. Physical Output Device selector (updates PreferredMonitorDeviceId!)
+            // 2. Manual Output Device selector (auto-refreshes, supports All Outputs + Name/ID override!)
             giga_card(mut v, "mp_dev_card", false) { mut v =>
-                v.row("mp_dl_r", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("mp_dl_r", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 4.0 }) { mut v =>
                     v.text("mp_dl", "MONITOR OUTPUT DEVICE", sec_st)
-                    giga_btn(mut v, "mp_ref", "Refresh", .Ghost, .RefreshLive)
+                    v.row("mp_dl_b", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                        giga_btn(mut v, "mp_all", if s.show_all_outputs { "All: ON" } else { "All" }, if s.show_all_outputs { .Teal } else { .Ghost }, .ToggleShowAllOutputs)
+                        giga_btn(mut v, "mp_ref", "Refresh", .Ghost, .RefreshLive)
+                    }
+                }
+                let cur_nm = resolve_device_label(s.devices, s.cfg.monitor_device_id)
+                let cur_online = for di in 0u64..s.devices.len() {
+                    if !s.devices[di].is_capture && std.text.eq_ignore_ascii_case(s.devices[di].id, s.cfg.monitor_device_id) { break true }
+                } else { false }
+                v.row("mp_cur_r", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
+                    v.text("mp_cur_n", "Active: ${flow_shorten(cur_nm, 26u64)}", muted_st)
+                    giga_badge(mut v, "mp_cur_b", if cur_online && s.monitor_ok { "LIVE" } else { "OFFLINE" }, cur_online && s.monitor_ok)
                 }
                 if !s.cfg.preferred_monitor_device_id.is_empty() && !std.text.eq_ignore_ascii_case(s.cfg.preferred_monitor_device_id, s.cfg.monitor_device_id) {
                     v.text("mp_pref_hint", "Preferred headset offline — auto-restores when connected.", muted_st)
                 }
+                v.row("mp_man_r", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    ui.kit.field(mut v, "mp_man_tf", "Filter name or paste device ID...", s.tf_mon_dev, .Dark) { move chg => Msg.EditTextField { field_id: 9u8, change: move chg } }
+                    giga_btn(mut v, "mp_man_ok", "Apply", .Teal, .ApplyManualMonitorOutput)
+                }
+                let q = std.text.ascii_lower_str(s.tf_mon_dev.value.trim())
+                let shown = 0u64
                 for di in 0u64..s.devices.len() {
                     let dev = s.devices[di]
-                    if dev.is_capture || dev.is_virtual { continue }
+                    if dev.is_capture || is_bss_own_virtual_device(dev) { continue }
                     let is_cur = std.text.eq_ignore_ascii_case(dev.id, s.cfg.monitor_device_id)
-                    let tag = if is_cur { "* ${flow_shorten(dev.name, 30u64)}" } else { flow_shorten(dev.name, 32u64) }
+                    if !s.show_all_outputs && dev.is_virtual && !is_cur && q.is_empty() { continue }
+                    if !q.is_empty() && !std.text.ascii_lower_str(dev.name).contains(q) && !std.text.ascii_lower_str(dev.id).contains(q) { continue }
+                    shown += 1u64
+                    let sr_k = dev.sample_rate / 1000
+                    let pfx = if is_cur { "* " } else if dev.is_virtual { "[V] " } else if dev.is_default { "[D] " } else { "" }
+                    let tag = "${pfx}${flow_shorten(dev.name, 24u64)} (${sr_k}k)"
                     giga_btn(mut v, "mp_d_$di", tag, if is_cur { .Teal } else { .Card }, .SelectMonitorDevice { dev_id: dev.id.clone() })
+                }
+                if shown == 0u64 {
+                    v.text("mp_none", "No matching outputs. Click 'All' or paste a device ID and click Apply.", muted_st)
                 }
             }
 
