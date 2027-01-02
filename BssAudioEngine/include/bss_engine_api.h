@@ -292,6 +292,7 @@ BSS_API int32_t bss_matrix_set_cell(int32_t channelId, int32_t mixId, int32_t ro
 BSS_API int32_t bss_get_channel_meters(BssChannelMeters* outMeters, int32_t maxCount);
 BSS_API int32_t bss_get_mix_meters(BssMixMeters* outMeters, int32_t maxCount);
 BSS_API int32_t bss_channel_get_spectrum(int32_t channelId, float* outBinsDb, int32_t binCount);
+BSS_API int32_t bss_is_audio_idle_for_trim(int32_t minIdleMs);
 
 // Soundboard
 BSS_API int32_t bss_soundboard_load_pad(int32_t padId, const wchar_t* filePath, float volume, int32_t playMode);

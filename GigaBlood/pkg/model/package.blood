@@ -1,0 +1,10 @@
+/// GigaBlood configuration schema, sanitizer, JSON persistence, Smart Switch resolver,
+/// hotkey registry, and Named Pipe IPC wire types.
+Package {
+    name: "giga_model"
+    version: "3.0.0"
+    caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "giga_core", source: .Path { path: "../core" } },
+    ]
+}

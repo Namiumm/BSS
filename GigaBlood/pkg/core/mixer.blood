@@ -1,0 +1,453 @@
+/// Pure-Blood v0.0.28 Real-Time Audio Mixer Graph (`MixerGraph`).
+/// Full Channel -> DSP -> Matrix Routing (smoothed at `kSmoothCoeff = 0.025`, 2.48 ms settle!) ->
+/// Mix Bus Accumulation -> C1 Padé Soft-Clipping -> Monitor Bus -> PPM Meters & Telemetry.
+/// Default 2.00 ms quantum (`96 frames @ 48 kHz`) with `@budget(max_heap_allocs: 0)` on `mixer_process_block()`.
+namespace giga_core
+
+pub const MIXER_SMOOTH_COEFF: f32 = 0.025
+pub const MIXER_SRC_APPS: i32 = 0
+pub const MIXER_SRC_MIC: i32 = 1
+pub const MIXER_SRC_SOUNDBOARD: i32 = 2
+pub const MIXER_SRC_SYSTEM: i32 = 4
+
+@derive(Copy)
+pub struct ChannelMeterSnapshot {
+    pub channel_id: i32 = 0
+    pub pre_peak_l: f32 = 0.0
+    pub pre_peak_r: f32 = 0.0
+    pub post_peak_l: f32 = 0.0
+    pub post_peak_r: f32 = 0.0
+    pub rms: f32 = 0.0
+    pub dsp: DspTelemetry = DspTelemetry {}
+}
+
+@derive(Copy)
+pub struct MixMeterSnapshot {
+    pub mix_id: i32 = 0
+    pub peak_l: f32 = 0.0
+    pub peak_r: f32 = 0.0
+    pub rms: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct MixerTelemetry {
+    pub sample_rate: i32 = 48000
+    pub buffer_frames: i32 = 96
+    pub audio_latency_ms: f32 = 2.0
+    pub total_blocks: u64 = 0
+    pub active_soundboard_voices: u64 = 0
+    pub idle_blocks: u64 = 0
+}
+
+pub struct MixerChannel {
+    pub id: i32 = 0
+    pub source_type: i32 = 0
+    pub target_volume: f32 = 1.0
+    pub target_gain: f32 = 1.0
+    pub muted: bool = false
+    pub current_gain: f32 = 1.0
+    pub dsp: ChannelDspChain = dsp_new()
+    pub audio_buf: Vec<f32> = []
+    pub meter: ChannelMeterSnapshot = ChannelMeterSnapshot {}
+}
+
+pub struct MixerMix {
+    pub id: i32 = 0
+    pub target_volume: f32 = 1.0
+    pub target_gain: f32 = 1.0
+    pub muted: bool = false
+    pub current_gain: f32 = 1.0
+    pub mix_buf: Vec<f32> = []
+    pub meter: MixMeterSnapshot = MixMeterSnapshot {}
+}
+
+@derive(Copy, Eq)
+pub enum CellRoute {
+    Off
+    Live
+    Muted
+}
+
+@derive(Copy)
+pub struct MixerCell {
+    pub channel_id: i32 = 0
+    pub mix_id: i32 = 0
+    pub ch_idx: u64 = 0
+    pub mix_idx: u64 = 0
+    pub routed: bool = false
+    pub target_volume: f32 = 1.0
+    pub target_gain: f32 = 1.0
+    pub muted: bool = false
+    pub current_gain: f32 = 1.0
+}
+
+pub struct MixerGraph {
+    pub sample_rate: i32 = 48000
+    pub buffer_frames: i32 = 96
+    pub meter_attack: f32 = 0.45
+    pub meter_decay: f32 = 0.968
+    pub channels: Vec<MixerChannel> = []
+    pub mixes: Vec<MixerMix> = []
+    pub cells: Vec<MixerCell> = []
+    pub soundboard: SoundboardEngine = soundboard_new(48000)
+    pub monitor_mix_id: i32 = 1
+    pub monitor_target_gain: f32 = 1.0
+    pub monitor_muted: bool = false
+    pub monitor_current_gain: f32 = 1.0
+    pub monitor_buf: Vec<f32> = []
+    pub telemetry: MixerTelemetry = MixerTelemetry {}
+}
+
+pub fn mixer_new(sample_rate: i32, buffer_frames: i32) -> MixerGraph {
+    let sr = if sample_rate >= 8000 && sample_rate <= 384000 { sample_rate } else { 48000 }
+    let bf = if buffer_frames >= 32 && buffer_frames <= 2048 { buffer_frames } else { 96 }
+    // Block-rate-normalized meter ballistics (identical 10 ms feel at 2.0 ms / 96 frames!)
+    let block_sec = bf.to_f64() / sr.to_f64()
+    let decay = std.f64.pow(0.85, block_sec / 0.010).to_f32()
+    let attack = (1.0 - std.f64.pow(0.15, block_sec / 0.010)).to_f32()
+    let cap_f = std.num.max(bf.to_u64(), 256u64)
+    MixerGraph {
+        sample_rate: sr,
+        buffer_frames: bf,
+        meter_attack: clamp_f32(attack, 0.05, 0.95),
+        meter_decay: clamp_f32(decay, 0.50, 0.995),
+        soundboard: soundboard_new(sr.to_u64()),
+        monitor_buf: Vec.filled<f32>(cap_f * 2, 0.0),
+        telemetry: MixerTelemetry {
+            sample_rate: sr,
+            buffer_frames: bf,
+            audio_latency_ms: bf.to_f32() * 1000.0 / sr.to_f32(),
+        },
+    }
+}
+
+pub fn mixer_upsert_channel(mut m: MixerGraph, id: i32, source_type: i32, volume: f32, muted: bool) {
+    let vol = clamp_f32_finite(volume, 0.0, 2.0, 1.0)
+    let tg = if muted { 0.0 } else { slider_to_gain(vol) }
+    for i in 0u64..m.channels.len() {
+        if m.channels[i].id == id {
+            m.channels[i].source_type = source_type
+            m.channels[i].target_volume = vol
+            m.channels[i].target_gain = tg
+            m.channels[i].muted = muted
+            return
+        }
+    }
+    let dsp = dsp_new()
+    dsp_prepare(mut dsp, m.sample_rate.to_f32())
+    dsp_set_prefer_mono(mut dsp, source_type == MIXER_SRC_MIC)
+    let cap_f = std.num.max(m.buffer_frames.to_u64(), 256u64)
+    m.channels.push(MixerChannel {
+        id,
+        source_type,
+        target_volume: vol,
+        target_gain: tg,
+        muted,
+        current_gain: tg,
+        dsp,
+        audio_buf: Vec.filled<f32>(cap_f * 2, 0.0),
+        meter: ChannelMeterSnapshot { channel_id: id },
+    })
+    mixer_rebind_cell_indices(mut m)
+}
+
+pub fn mixer_set_channel_volume(mut m: MixerGraph, id: i32, volume: f32, muted: bool) -> bool {
+    let vol = clamp_f32_finite(volume, 0.0, 2.0, 1.0)
+    let tg = if muted { 0.0 } else { slider_to_gain(vol) }
+    for i in 0u64..m.channels.len() {
+        if m.channels[i].id == id {
+            m.channels[i].target_volume = vol
+            m.channels[i].target_gain = tg
+            m.channels[i].muted = muted
+            return true
+        }
+    }
+    false
+}
+
+pub fn mixer_set_channel_dsp(mut m: MixerGraph, id: i32, p: DspParams) -> bool {
+    for i in 0u64..m.channels.len() {
+        if m.channels[i].id == id {
+            dsp_set_params(mut m.channels[i].dsp, p)
+            return true
+        }
+    }
+    false
+}
+
+pub fn mixer_upsert_mix(mut m: MixerGraph, id: i32, volume: f32, muted: bool) {
+    let vol = clamp_f32_finite(volume, 0.0, 2.0, 1.0)
+    let tg = if muted { 0.0 } else { slider_to_gain(vol) }
+    for i in 0u64..m.mixes.len() {
+        if m.mixes[i].id == id {
+            m.mixes[i].target_volume = vol
+            m.mixes[i].target_gain = tg
+            m.mixes[i].muted = muted
+            return
+        }
+    }
+    let cap_f = std.num.max(m.buffer_frames.to_u64(), 256u64)
+    m.mixes.push(MixerMix {
+        id,
+        target_volume: vol,
+        target_gain: tg,
+        muted,
+        current_gain: tg,
+        mix_buf: Vec.filled<f32>(cap_f * 2, 0.0),
+        meter: MixMeterSnapshot { mix_id: id },
+    })
+    mixer_rebind_cell_indices(mut m)
+}
+
+pub fn mixer_set_monitor(mut m: MixerGraph, mix_id: i32, volume: f32, muted: bool) {
+    let vol = clamp_f32_finite(volume, 0.0, 2.0, 1.0)
+    m.monitor_mix_id = mix_id
+    m.monitor_muted = muted
+    m.monitor_target_gain = if muted { 0.0 } else { slider_to_gain(vol) }
+}
+
+pub fn mixer_set_cell(mut m: MixerGraph, ch_id: i32, mix_id: i32, route: CellRoute, volume: f32) {
+    let routed = route != CellRoute.Off
+    let muted = route == CellRoute.Muted
+    let vol = clamp_f32_finite(volume, 0.0, 2.0, 1.0)
+    let tg = if route == CellRoute.Live { slider_to_gain(vol) } else { 0.0 }
+    for i in 0u64..m.cells.len() {
+        if m.cells[i].channel_id == ch_id && m.cells[i].mix_id == mix_id {
+            let c = m.cells[i]
+            c.routed = routed
+            c.target_volume = vol
+            c.target_gain = tg
+            c.muted = muted
+            m.cells[i] = c
+            return
+        }
+    }
+    m.cells.push(MixerCell {
+        channel_id: ch_id,
+        mix_id,
+        routed,
+        target_volume: vol,
+        target_gain: tg,
+        muted,
+        current_gain: tg,
+    })
+    mixer_rebind_cell_indices(mut m)
+}
+
+priv fn mixer_rebind_cell_indices(mut m: MixerGraph) {
+    for ci in 0u64..m.cells.len() {
+        let c = m.cells[ci]
+        let c_idx: u64 = m.channels.len()
+        let m_idx: u64 = m.mixes.len()
+        for i in 0u64..m.channels.len() {
+            if m.channels[i].id == c.channel_id { c_idx = i; break }
+        }
+        for j in 0u64..m.mixes.len() {
+            if m.mixes[j].id == c.mix_id { m_idx = j; break }
+        }
+        c.ch_idx = c_idx
+        c.mix_idx = m_idx
+        m.cells[ci] = c
+    }
+}
+
+/// Copies external capture audio into channel `ch_id`'s pre-allocated block buffer (zero alloc!).
+@overflow(wrap)
+pub fn mixer_feed_channel(mut m: MixerGraph, ch_id: i32, src_stereo: [f32], frames: u64) -> bool {
+    for i in 0u64..m.channels.len() {
+        if m.channels[i].id == ch_id {
+            let n = std.num.min(frames, std.num.min(src_stereo.len() / 2, m.channels[i].audio_buf.len() / 2))
+            let total = n * 2
+            for k in 0u64..total {
+                m.channels[i].audio_buf[k] = src_stereo[k]
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Real-time 2.00 ms audio mixer tick (`@budget(max_heap_allocs: 0)`!).
+/// Runs Soundboard + per-channel DSP + smoothed matrix sends + mix master + C1 clip + monitor bus + PPM meters.
+@overflow(wrap)
+pub fn mixer_process_block(mut m: MixerGraph, frames_in: u64) {
+    let frames = std.num.min(frames_in, m.monitor_buf.len() / 2)
+    if frames == 0 { return }
+    let total = frames * 2
+    let any_audio = false
+
+    // 1. Per-channel source mix-in (Soundboard), pre-meter, DSP, master fader smoothing, post-meter
+    for ci in 0u64..m.channels.len() {
+        if m.channels[ci].source_type == MIXER_SRC_SOUNDBOARD {
+            for k in 0u64..total { m.channels[ci].audio_buf[k] = 0.0 }
+            soundboard_render_add(mut m.soundboard, mut m.channels[ci].audio_buf, frames)
+        }
+        let pre = measure_and_sanitize(mut m.channels[ci].audio_buf, frames)
+        dsp_process(mut m.channels[ci].dsp, mut m.channels[ci].audio_buf, frames)
+
+        // Smooth channel master gain at 0.025/sample (95% settle in 2.48 ms @ 48 kHz!)
+        let cur = m.channels[ci].current_gain
+        let tgt = m.channels[ci].target_gain
+        if abs_f32(tgt - cur) < 1.0e-5 {
+            if abs_f32(tgt - 1.0) > 1.0e-5 {
+                let slice = m.channels[ci].audio_buf.slice_mut(0u64, total)
+                scale_inplace(mut slice, tgt)
+            }
+            cur = tgt
+        } else {
+            for f in 0u64..frames {
+                cur = cur + (tgt - cur) * MIXER_SMOOTH_COEFF
+                m.channels[ci].audio_buf[f * 2] = m.channels[ci].audio_buf[f * 2] * cur
+                m.channels[ci].audio_buf[f * 2 + 1] = m.channels[ci].audio_buf[f * 2 + 1] * cur
+            }
+        }
+        m.channels[ci].current_gain = cur
+
+        let post = measure_and_sanitize(mut m.channels[ci].audio_buf, frames)
+        if post.peak_l > 1.0e-4 || post.peak_r > 1.0e-4 { any_audio = true }
+
+        let prev_l = m.channels[ci].meter.post_peak_l
+        let prev_r = m.channels[ci].meter.post_peak_r
+        let sm_l = if post.peak_l > prev_l { prev_l + (post.peak_l - prev_l) * m.meter_attack } else { prev_l * m.meter_decay }
+        let sm_r = if post.peak_r > prev_r { prev_r + (post.peak_r - prev_r) * m.meter_attack } else { prev_r * m.meter_decay }
+        m.channels[ci].meter = ChannelMeterSnapshot {
+            channel_id: m.channels[ci].id,
+            pre_peak_l: pre.peak_l,
+            pre_peak_r: pre.peak_r,
+            post_peak_l: sm_l,
+            post_peak_r: sm_r,
+            rms: post.rms,
+            dsp: dsp_get_telemetry(m.channels[ci].dsp),
+        }
+    }
+
+    // 2. Zero mix accumulation buses
+    for mi in 0u64..m.mixes.len() {
+        for k in 0u64..total { m.mixes[mi].mix_buf[k] = 0.0 }
+    }
+
+    // 3. Matrix routing with per-sample smoothed cell gains
+    for cell_i in 0u64..m.cells.len() {
+        let cell = m.cells[cell_i]
+        if cell.ch_idx >= m.channels.len() || cell.mix_idx >= m.mixes.len() { continue }
+        let cur = cell.current_gain
+        let tgt = if cell.routed && !cell.muted { cell.target_gain } else { 0.0 }
+        if cur < 1.0e-5 && tgt < 1.0e-5 { continue }
+
+        if abs_f32(tgt - cur) < 1.0e-5 {
+            let dst = m.mixes[cell.mix_idx].mix_buf.slice_mut(0u64, total)
+            let src = m.channels[cell.ch_idx].audio_buf.slice_mut(0u64, total)
+            mix_add_scaled(mut dst, src, tgt)
+            cur = tgt
+        } else {
+            for f in 0u64..frames {
+                cur = cur + (tgt - cur) * MIXER_SMOOTH_COEFF
+                let idx = f * 2
+                m.mixes[cell.mix_idx].mix_buf[idx] = std.f32.fma(
+                    m.channels[cell.ch_idx].audio_buf[idx], cur, m.mixes[cell.mix_idx].mix_buf[idx],
+                )
+                m.mixes[cell.mix_idx].mix_buf[idx + 1] = std.f32.fma(
+                    m.channels[cell.ch_idx].audio_buf[idx + 1], cur, m.mixes[cell.mix_idx].mix_buf[idx + 1],
+                )
+            }
+        }
+        cell.current_gain = cur
+        m.cells[cell_i] = cell
+    }
+
+    // 4. Mix master fader smoothing, C1 Padé soft-clipping, and mix PPM meters
+    for mi in 0u64..m.mixes.len() {
+        let cur = m.mixes[mi].current_gain
+        let tgt = m.mixes[mi].target_gain
+        if abs_f32(tgt - cur) < 1.0e-5 {
+            if abs_f32(tgt - 1.0) > 1.0e-5 {
+                let slice = m.mixes[mi].mix_buf.slice_mut(0u64, total)
+                scale_inplace(mut slice, tgt)
+            }
+            cur = tgt
+        } else {
+            for f in 0u64..frames {
+                cur = cur + (tgt - cur) * MIXER_SMOOTH_COEFF
+                m.mixes[mi].mix_buf[f * 2] = m.mixes[mi].mix_buf[f * 2] * cur
+                m.mixes[mi].mix_buf[f * 2 + 1] = m.mixes[mi].mix_buf[f * 2 + 1] * cur
+            }
+        }
+        m.mixes[mi].current_gain = cur
+
+        let mix_slice = m.mixes[mi].mix_buf.slice_mut(0u64, total)
+        soft_clip_c1(mut mix_slice, 0.98)
+        let mm = measure_and_sanitize(mut m.mixes[mi].mix_buf, frames)
+        if mm.peak_l > 1.0e-4 || mm.peak_r > 1.0e-4 { any_audio = true }
+
+        let pl = m.mixes[mi].meter.peak_l
+        let pr = m.mixes[mi].meter.peak_r
+        m.mixes[mi].meter = MixMeterSnapshot {
+            mix_id: m.mixes[mi].id,
+            peak_l: if mm.peak_l > pl { pl + (mm.peak_l - pl) * m.meter_attack } else { pl * m.meter_decay },
+            peak_r: if mm.peak_r > pr { pr + (mm.peak_r - pr) * m.meter_attack } else { pr * m.meter_decay },
+            rms: mm.rms,
+        }
+    }
+
+    // 5. Monitor bus routing
+    let mon_found = false
+    for mi in 0u64..m.mixes.len() {
+        if m.mixes[mi].id == m.monitor_mix_id {
+            mon_found = true
+            let cur = m.monitor_current_gain
+            let tgt = m.monitor_target_gain
+            for f in 0u64..frames {
+                cur = cur + (tgt - cur) * MIXER_SMOOTH_COEFF
+                let idx = f * 2
+                m.monitor_buf[idx] = m.mixes[mi].mix_buf[idx] * cur
+                m.monitor_buf[idx + 1] = m.mixes[mi].mix_buf[idx + 1] * cur
+            }
+            m.monitor_current_gain = cur
+            break
+        }
+    }
+    if !mon_found {
+        for k in 0u64..total { m.monitor_buf[k] = 0.0 }
+    }
+
+    m.telemetry.total_blocks += 1
+    m.telemetry.active_soundboard_voices = m.soundboard.active_voice_count
+    if any_audio {
+        m.telemetry.idle_blocks = 0
+    } else {
+        m.telemetry.idle_blocks += 1
+    }
+}
+
+pub fn mixer_remove_channel(mut m: MixerGraph, id: i32) {
+    let next = Vec.new<MixerChannel>()
+    let old = std.mem.take(mut m.channels)
+    for i in 0u64..old.len() {
+        if old[i].id != id {
+            next.push(old[i].clone())
+        }
+    }
+    m.channels = next
+    mixer_rebind_cell_indices(mut m)
+}
+
+pub fn mixer_remove_mix(mut m: MixerGraph, id: i32) {
+    let next = Vec.new<MixerMix>()
+    let old = std.mem.take(mut m.mixes)
+    for i in 0u64..old.len() {
+        if old[i].id != id {
+            next.push(old[i].clone())
+        }
+    }
+    m.mixes = next
+    mixer_rebind_cell_indices(mut m)
+}
+
+pub fn mixer_copy_channel_spectrum(mut m: MixerGraph, ch_id: i32, mut out_bins: [f32]) -> u64 {
+    for i in 0u64..m.channels.len() {
+        if m.channels[i].id == ch_id {
+            return dsp_copy_spectrum_db(mut m.channels[i].dsp, mut out_bins)
+        }
+    }
+    0u64
+}

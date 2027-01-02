@@ -1,0 +1,277 @@
+namespace giga_core
+
+@budget(max_heap_allocs: 0)
+priv fn exercise_realtime_zero_alloc(
+    mut dst: [f32],
+    src: [f32],
+    mut out: [f32],
+    mut rst: ResamplerState,
+    mut bq: BiquadState,
+) -> (MeterReading, u64) {
+    let m = mix_meter_clip(mut dst, src, 0.85, 0.98, 480)
+    let n = resampler_process(mut rst, src, 480, mut out, 960)
+    biquad_process_stereo(mut bq, mut dst, 480)
+    (m, n)
+}
+
+test "zero-allocation real-time audio budget proof across all DSP kernels" {
+    let dst = Vec.filled<f32>(960, 0.1)
+    let src = Vec.filled<f32>(960, 0.2)
+    let out = Vec.filled<f32>(1920, 0.0)
+    let rst = ResamplerState {}
+    resampler_reset(mut rst, 48000.0, 48000.0)
+    resampler_set_ratio(mut rst, 1.0025)
+    let bq = BiquadState { coeffs: biquad_design(BiquadKind.Bell, 48000.0, 1800.0, 4.0, 1.4) }
+    let (m, n) = exercise_realtime_zero_alloc(mut dst, src, mut out, mut rst, mut bq)
+    assert !m.had_nonfinite
+    assert m.peak_l > 0.0
+    assert n > 470
+}
+
+test "mix_add, mix_add_scaled, and fused mix_meter_clip SIMD exactness" {
+    let dst = Vec.filled<f32>(43, 1.0)
+    let src = Vec.filled<f32>(43, 0.25)
+    mix_add(mut dst, src)
+    for i in 0u64..43u64 {
+        assert abs_f32(dst[i] - 1.25) < 1.0e-6
+    }
+
+    mix_add_scaled(mut dst, src, 2.0)
+    for i in 0u64..43u64 {
+        assert abs_f32(dst[i] - 1.75) < 1.0e-6
+    }
+
+    scale_inplace(mut dst, 0.5)
+    for i in 0u64..43u64 {
+        assert abs_f32(dst[i] - 0.875) < 1.0e-6
+    }
+
+    // Differential verification: fused mix_meter_clip vs separate 3-pass pipeline
+    let ref_dst = Vec.filled<f32>(960, 0.0)
+    let fus_dst = Vec.filled<f32>(960, 0.0)
+    let inp = Vec.filled<f32>(960, 0.0)
+    for i in 0u64..960u64 {
+        let v = std.f64.sin(i.to_f64() * 0.13).to_f32() * 0.7
+        ref_dst[i] = v * 0.5
+        fus_dst[i] = v * 0.5
+        inp[i] = v
+    }
+    mix_add_scaled(mut ref_dst, inp, 0.85)
+    soft_clip_c1(mut ref_dst, 0.98)
+    let m_ref = measure_and_sanitize(mut ref_dst, 480)
+    let m_fus = mix_meter_clip(mut fus_dst, inp, 0.85, 0.98, 480)
+    for i in 0u64..960u64 {
+        assert abs_f32(ref_dst[i] - fus_dst[i]) < 1.0e-5
+    }
+    assert abs_f32(m_ref.peak_l - m_fus.peak_l) < 1.0e-5
+    assert abs_f32(m_ref.peak_r - m_fus.peak_r) < 1.0e-5
+    assert abs_f32(m_ref.rms - m_fus.rms) < 1.0e-5
+}
+
+test "pcm16 roundtrip and NaN/Inf safety" {
+    let src = Vec.filled<f32>(32, 0.0)
+    let nan: f32 = 0.0 / 0.0
+    let pos_inf: f32 = 1.0 / 0.0
+    let neg_inf: f32 = -1.0 / 0.0
+    src[0] = 0.0
+    src[1] = 0.5
+    src[2] = -0.5
+    src[3] = 1.0
+    src[4] = -1.0
+    src[5] = 2.5
+    src[6] = nan
+    src[7] = pos_inf
+    src[17] = neg_inf
+    src[18] = -0.75
+
+    let pcm = Vec.filled<i16>(32, 0)
+    let back = Vec.filled<f32>(32, 0.0)
+    f32_to_pcm16(src, mut pcm)
+    pcm16_to_f32(pcm, mut back)
+
+    assert pcm[0] == 0
+    assert pcm[3] == 32767
+    assert pcm[4] == -32767
+    assert pcm[5] == 32767
+    assert pcm[6] == 0
+    assert pcm[7] == 0
+    assert pcm[17] == 0
+    assert abs_f32(back[1] - 0.5) < 1.0e-4
+    assert abs_f32(back[18] + 0.75) < 1.0e-4
+}
+
+test "measure_and_sanitize scrubs NaN and Inf" {
+    let buf = Vec.filled<f32>(32, 0.25)
+    let nan: f32 = 0.0 / 0.0
+    let neg_inf: f32 = -1.0 / 0.0
+    buf[0] = 0.5
+    buf[1] = -0.25
+    buf[2] = nan
+    buf[3] = neg_inf
+    buf[17] = -0.75
+
+    let m = measure_and_sanitize(mut buf, 16)
+    assert buf[2] == 0.0
+    assert buf[3] == 0.0
+    assert m.had_nonfinite
+    assert abs_f32(m.peak_l - 0.5) < 1.0e-6
+    assert abs_f32(m.peak_r - 0.75) < 1.0e-6
+    assert is_finite_f32(m.rms) && m.rms > 0.0
+}
+
+test "soft_clip_c1 bounds and NaN scrubbing" {
+    let buf = Vec.new<f32>()
+    let k: i32 = -20
+    while k <= 20 {
+        buf.push(k.to_f32() * 0.15)
+        k += 1
+    }
+    let nan: f32 = 0.0 / 0.0
+    buf.push(nan)
+    soft_clip_c1(mut buf, 0.98)
+    for i in 0u64..buf.len() {
+        let v = buf[i]
+        assert is_finite_f32(v)
+        assert abs_f32(v) <= 1.00001
+    }
+    assert buf[buf.len() - 1] == 0.0
+}
+
+test "zero-copy resampler phase-aligned ASRC continuity across both drift directions" {
+    let ratios: Vec<f64> = [1.0025, 0.9975, 0.91875]
+    for ri in 0u64..ratios.len() {
+        let st = ResamplerState {}
+        let n: u64 = 4800
+        let sine = Vec.filled<f32>(n * 2, 0.0)
+        for i in 0u64..n {
+            let angle = 2.0 * 3.14159265358979323846 * 500.0 * i.to_f64() / 48000.0
+            let v = std.f64.sin(angle).to_f32()
+            sine[i * 2] = v
+            sine[i * 2 + 1] = -v
+        }
+
+        let out = Vec.filled<f32>(4096, 0.0)
+        let collected = Vec.new<f32>()
+
+        resampler_reset(mut st, 48000.0, 48000.0)
+        resampler_seed_history(mut st, sine, 480)
+        for j in 0u64..960u64 {
+            collected.push(sine[j])
+        }
+        resampler_set_ratio(mut st, ratios[ri])
+
+        let pos: u64 = 480
+        while pos + 480 <= n {
+            let block = sine.slice(pos * 2, (pos + 480) * 2)
+            let got = resampler_process(mut st, block, 480, mut out, 2048)
+            for j in 0u64..(got * 2) {
+                collected.push(out[j])
+            }
+            pos += 480
+        }
+
+        let max_step: f32 = 0.0
+        let frames = collected.len() / 2
+        for i in 1u64..frames {
+            let step_l = abs_f32(collected[i * 2] - collected[(i - 1) * 2])
+            let step_r = abs_f32(collected[i * 2 + 1] - collected[(i - 1) * 2 + 1])
+            if step_l > max_step { max_step = step_l }
+            if step_r > max_step { max_step = step_r }
+        }
+        assert max_step < 0.068
+    }
+}
+
+test "4-step lookahead f64x2 biquad matches naive scalar DF2T across all 7 filter types" {
+    let kinds: Vec<BiquadKind> = [
+        BiquadKind.LowShelf,
+        BiquadKind.Bell,
+        BiquadKind.HighShelf,
+        BiquadKind.HighPass12,
+        BiquadKind.LowPass12,
+        BiquadKind.HighPass24,
+        BiquadKind.Notch,
+    ]
+    for ki in 0u64..kinds.len() {
+        let c = biquad_design(kinds[ki], 48000.0, 1200.0, 6.0, 2.2)
+        let st = BiquadState { coeffs: c }
+
+        let frames: u64 = 131 // odd count exercises both 4-frame SIMD loop and remainder tail!
+        let buf_fast = Vec.filled<f32>(frames * 2, 0.0)
+        let buf_ref = Vec.filled<f32>(frames * 2, 0.0)
+        for i in 0u64..frames {
+            let l = std.f64.sin(i.to_f64() * 0.19).to_f32() * 0.7
+            let r = std.f64.cos(i.to_f64() * 0.31).to_f32() * 0.5
+            buf_fast[i * 2] = l
+            buf_fast[i * 2 + 1] = r
+            buf_ref[i * 2] = l
+            buf_ref[i * 2 + 1] = r
+        }
+
+        // Reference scalar DF2T
+        let z1l: f64 = 0.0
+        let z2l: f64 = 0.0
+        let z1r: f64 = 0.0
+        let z2r: f64 = 0.0
+        for i in 0u64..frames {
+            let xl = buf_ref[i * 2].to_f64()
+            let yl = c.b0 * xl + z1l
+            z1l = c.b1 * xl - c.a1 * yl + z2l
+            z2l = c.b2 * xl - c.a2 * yl
+            let xr = buf_ref[i * 2 + 1].to_f64()
+            let yr = c.b0 * xr + z1r
+            z1r = c.b1 * xr - c.a1 * yr + z2r
+            z2r = c.b2 * xr - c.a2 * yr
+            buf_ref[i * 2] = yl.to_f32()
+            buf_ref[i * 2 + 1] = yr.to_f32()
+        }
+
+        biquad_process_stereo(mut st, mut buf_fast, frames)
+
+        for i in 0u64..(frames * 2) {
+            assert abs_f32(buf_fast[i] - buf_ref[i]) < 2.0e-5
+        }
+    }
+
+    let flat = biquad_design(BiquadKind.Bell, 48000.0, 1000.0, 0.0, 1.2)
+    assert abs_f64(biquad_magnitude_db(flat, 48000.0, 1000.0, false)) < 0.01
+    let boost = biquad_design(BiquadKind.Bell, 48000.0, 1000.0, 6.0, 1.4)
+    assert abs_f64(biquad_magnitude_db(boost, 48000.0, 1000.0, false) - 6.0) < 0.05
+}
+
+test "wavefront AVX2 4-band EQ cascade matches 4 sequential biquads" {
+    let c0 = biquad_design(BiquadKind.Bell, 48000.0, 250.0, 3.0, 1.2)
+    let c1 = biquad_design(BiquadKind.Bell, 48000.0, 1000.0, -2.5, 1.4)
+    let c2 = biquad_design(BiquadKind.Bell, 48000.0, 3500.0, 4.0, 1.1)
+    let c3 = biquad_design(BiquadKind.HighShelf, 48000.0, 8000.0, 2.0, 0.8)
+
+    let frames: u64 = 128
+    let wf_buf = Vec.filled<f32>(frames * 2, 0.0)
+    let ref_buf = Vec.filled<f32>(frames * 2, 0.0)
+    for i in 0u64..frames {
+        let l = std.f64.sin(i.to_f64() * 0.17).to_f32() * 0.6
+        let r = std.f64.cos(i.to_f64() * 0.23).to_f32() * 0.5
+        wf_buf[i * 2] = l
+        wf_buf[i * 2 + 1] = r
+        ref_buf[i * 2] = l
+        ref_buf[i * 2 + 1] = r
+    }
+
+    let s0 = BiquadState { coeffs: c0 }
+    let s1 = BiquadState { coeffs: c1 }
+    let s2 = BiquadState { coeffs: c2 }
+    let s3 = BiquadState { coeffs: c3 }
+    biquad_process_stereo(mut s0, mut ref_buf, frames)
+    biquad_process_stereo(mut s1, mut ref_buf, frames)
+    biquad_process_stereo(mut s2, mut ref_buf, frames)
+    biquad_process_stereo(mut s3, mut ref_buf, frames)
+
+    let wf = biquad4_init(c0, c1, c2, c3)
+    biquad4_process_stereo(mut wf, mut wf_buf, frames)
+
+    // Wavefront pipeline has exact 3-frame latency: wf_buf[(i+3)*2] == ref_buf[i*2]
+    for i in 0u64..(frames - 3) {
+        assert abs_f32(wf_buf[(i + 3) * 2] - ref_buf[i * 2]) < 2.0e-5
+        assert abs_f32(wf_buf[(i + 3) * 2 + 1] - ref_buf[i * 2 + 1]) < 2.0e-5
+    }
+}

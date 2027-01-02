@@ -1,0 +1,442 @@
+namespace gigaui
+
+test "pure UI reducer handles mixer, FX rack, soundboard, and settings mutations" {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState {
+        selected_channel_id: 7,
+        cfg,
+    }
+
+    apply_msg_pure(mut s, Msg.ToggleChannelMute { id: 2 })
+    assert s.cfg.channels[1].muted
+    apply_msg_pure(mut s, Msg.SetChannelVol { id: 2, vol: 0.65 })
+    assert giga_core.abs_f32(s.cfg.channels[1].master_volume - 0.65) < 1.0e-4
+
+    apply_msg_pure(mut s, Msg.ToggleCellRoute { ch_id: 2, mix_id: 2 })
+    assert giga_model.find_cell(s.cfg, 2, 2) is .Some(c) && c.routed
+
+    apply_msg_pure(mut s, Msg.OpenChannelFx { id: 4 })
+    assert s.selected_channel_id == 4 && s.tab == Tab.FxRack
+    apply_msg_pure(mut s, Msg.SelectTab { tab: Tab.Mixer })
+    apply_msg_pure(mut s, Msg.ToggleFxDrawer { id: 7 })
+    assert s.fx_drawer_open && s.selected_channel_id == 7
+    apply_msg_pure(mut s, Msg.ToggleFxDrawer { id: 7 })
+    assert !s.fx_drawer_open
+    apply_msg_pure(mut s, Msg.ToggleSidebar)
+    assert s.sidebar_collapsed
+    apply_msg_pure(mut s, Msg.ToggleSidebar)
+    assert !s.sidebar_collapsed
+    apply_msg_pure(mut s, Msg.ToggleShrinkMixes)
+    assert s.shrink_mixes
+
+    // Verify CreateChannel -> ToggleChannelInspector -> DeleteChannel & CreateMix -> DeleteMix
+    let ch_before = s.cfg.channels.len()
+    apply_msg_pure(mut s, Msg.CreateChannel)
+    assert s.cfg.channels.len() == ch_before + 1
+    let new_ch_id = s.cfg.channels[s.cfg.channels.len() - 1].id
+    apply_msg_pure(mut s, Msg.ToggleChannelInspector { id: new_ch_id })
+    assert s.inspector_open && s.selected_channel_id == new_ch_id
+    apply_msg_pure(mut s, Msg.DeleteChannel { id: new_ch_id })
+    assert s.cfg.channels.len() == ch_before && !s.inspector_open
+
+    let mx_before = s.cfg.mixes.len()
+    apply_msg_pure(mut s, Msg.CreateMix)
+    assert s.cfg.mixes.len() == mx_before + 1
+    let new_mx_id = s.cfg.mixes[s.cfg.mixes.len() - 1].id
+    apply_msg_pure(mut s, Msg.DeleteMix { id: new_mx_id })
+    assert s.cfg.mixes.len() == mx_before
+
+    apply_msg_pure(mut s, Msg.SelectChannel { id: 7 })
+    apply_msg_pure(mut s, Msg.ToggleEq)
+    assert s.cfg.channels[6].dsp.eq_enabled
+    apply_msg_pure(mut s, Msg.SetEqBandGain { band: 2, db: 4.5 })
+    assert giga_core.abs_f32(s.cfg.channels[6].dsp.eq_bands[2].gain_db - 4.5) < 1.0e-4
+    apply_msg_pure(mut s, Msg.ToggleComp)
+    apply_msg_pure(mut s, Msg.SetCompRatio { v: 4.0 })
+    assert s.cfg.channels[6].dsp.comp_enabled
+    assert giga_core.abs_f32(s.cfg.channels[6].dsp.comp_ratio - 4.0) < 1.0e-4
+
+    apply_msg_pure(mut s, Msg.CyclePadMode { id: 1 })
+    assert s.cfg.sound_pads[0].play_mode == 2
+    apply_msg_pure(mut s, Msg.SetSampleRate { sr: 96000 })
+    assert s.cfg.settings.sample_rate == 96000
+    apply_msg_pure(mut s, Msg.ToggleSmartSwitch)
+    assert s.cfg.settings.smart_switch_enabled
+    assert s.dirty
+
+    // Verify Audio Flow node trace selection & toggle/clear
+    apply_msg_pure(mut s, Msg.FlowSelectChannel { id: 2 })
+    assert s.flow_sel_kind == 1u8 && s.flow_sel_id == 2
+    apply_msg_pure(mut s, Msg.FlowSelectChannel { id: 2 })
+    assert s.flow_sel_kind == 0u8
+    apply_msg_pure(mut s, Msg.FlowSelectMix { id: 1 })
+    assert s.flow_sel_kind == 2u8 && s.flow_sel_id == 1
+    apply_msg_pure(mut s, Msg.FlowSelectOutput { idx: 0u64 })
+    assert s.flow_sel_kind == 3u8 && s.flow_sel_out_idx == 0u64
+    apply_msg_pure(mut s, Msg.FlowClear)
+    assert s.flow_sel_kind == 0u8
+
+    // Verify Soundboard pad creation, rigging, filtering, and deletion
+    let pads_before = s.cfg.sound_pads.len()
+    apply_msg_pure(mut s, Msg.CreatePad)
+    assert s.cfg.sound_pads.len() == pads_before + 1
+    let new_pad_id = s.sb_editing_pad_id
+    apply_msg_pure(mut s, Msg.SetPadBank { id: new_pad_id, idx: 1u64 })
+    apply_msg_pure(mut s, Msg.SetPadMode { id: new_pad_id, mode: 2 })
+    apply_msg_pure(mut s, Msg.SetPadColor { id: new_pad_id, idx: 4u64 })
+    apply_msg_pure(mut s, Msg.SetPadFadeIn { id: new_pad_id, sec: 0.4 })
+    apply_msg_pure(mut s, Msg.SetPadHotkeyPreset { id: new_pad_id, idx: 5u64 })
+    apply_msg_pure(mut s, Msg.TogglePadPopout { id: new_pad_id })
+    assert !s.sb_popout_open
+    apply_msg_pure(mut s, Msg.OpenPadStudio { id: new_pad_id })
+    assert s.sb_studio_open && s.sb_editing_pad_id == new_pad_id
+    apply_msg_pure(mut s, Msg.ToggleStudioPopout)
+    assert s.sb_popout_open
+    apply_msg_pure(mut s, Msg.ClosePadEditor)
+    assert !s.sb_popout_open
+    apply_msg_pure(mut s, Msg.ClosePadStudio)
+    assert !s.sb_studio_open
+    assert s.cfg.sound_pads[s.cfg.sound_pads.len() - 1].bank == "Memes"
+    assert s.cfg.sound_pads[s.cfg.sound_pads.len() - 1].play_mode == 2
+    assert s.cfg.sound_pads[s.cfg.sound_pads.len() - 1].hotkey == "F13"
+    apply_msg_pure(mut s, Msg.DeletePad { id: new_pad_id })
+    assert s.cfg.sound_pads.len() == pads_before
+}
+
+test "headless pkg/ui draw renders all 5 Giga views with crimson outer edge cleanly" {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState { selected_channel_id: 1, cfg, daemon_online: true }
+    let tabs: Vec<Tab> = [Tab.Mixer, Tab.FxRack, Tab.AudioFlow, Tab.Soundboard, Tab.Settings]
+    for i in 0u64..tabs.len() {
+        s.tab = tabs[i]
+        let w = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert w.slab.shown.find(ui.key("root").child("blood_drip_top")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("app_shell").child("header").child("sb_top").child("brand").child("brand_txt").child("blood_logo")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("app_shell").child("header").child("sb_top").child("brand").child("brand_txt").child("blood_sub")) is .Some(_)
+        if s.tab == Tab.AudioFlow {
+            assert w.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("body_scroll").child("flow_wrap").child("fl_canvas_box").child("fl_cables")) is .Some(_)
+            assert w.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("body_scroll").child("flow_wrap").child("fl_canvas_box").child("fl_nodes_row").child("fl_col_in").child("fl_ch_1")) is .Some(_)
+        }
+        if s.tab == Tab.Soundboard {
+            assert w.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("body_scroll").child("sb_wrap").child("sb_split").child("sb_deck")) is .Some(_)
+            s.sb_studio_open = true
+            s.sb_editing_pad_id = 1
+            let w_st = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+            let sh_st = ui.FakeShell {}
+            let _ = w_st.step_with(s, mut sh_st, ui.OutlineText {}, draw)
+            assert w_st.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("body_scroll").child("sb_studio_wrap").child("st_body").child("sb_chart_box").child("sb_cables")) is .Some(_)
+            let w_pop = ui.Scene.open<Msg>(1024, 480.0, 820.0)
+            let sh_pop = ui.FakeShell {}
+            let _ = w_pop.step_with(s, mut sh_pop, ui.OutlineText {}, draw_pad_popout_window)
+            assert w_pop.slab.shown.find(ui.key("pop_root").child("pop_scroll").child("pop_body").child("sb_mflow").child("sb_mf_c")) is .Some(_)
+            s.sb_studio_open = false
+        }
+        if s.tab == Tab.Mixer {
+            assert w.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("mixer_body").child("mod_split").child("channel_rack").child("mod_rows").child("ch_row_1").child("ch_strip_1")) is .Some(_)
+            assert w.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("mixer_body").child("mod_split").child("channel_rack").child("output_dock").child("monitor_bar")) is .Some(_)
+            s.fx_drawer_open = true
+            let w_fx = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+            let sh_fx = ui.FakeShell {}
+            let _ = w_fx.step_with(s, mut sh_fx, ui.OutlineText {}, draw)
+            assert w_fx.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("mixer_body").child("mod_split").child("fx_drawer")) is .Some(_)
+            s.fx_drawer_open = false
+            s.inspector_open = true
+            let w_in = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+            let sh_in = ui.FakeShell {}
+            let _ = w_in.step_with(s, mut sh_in, ui.OutlineText {}, draw)
+            assert w_in.slab.shown.find(ui.key("root").child("app_shell").child("main_pane").child("mixer_body").child("mod_split").child("ch_inspector")) is .Some(_)
+            s.inspector_open = false
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_snapshot_zero_alloc(mut s: AppState, raw: [u8]) -> bool {
+    apply_live_snapshot_bytes(mut s, raw)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_live_bin_zero_alloc(mut s: AppState, raw: [u8]) -> bool {
+    apply_live_bin_bytes(mut s, raw)
+}
+
+priv fn push_u32_le(mut buf: Vec<u8>, v: u32) {
+    buf.push((v & 0xFFu32).to_u8())
+    buf.push(((v >> 8u32) & 0xFFu32).to_u8())
+    buf.push(((v >> 16u32) & 0xFFu32).to_u8())
+    buf.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_f32_le(mut buf: Vec<u8>, v: f32) {
+    push_u32_le(mut buf, std.f32.to_bits(v))
+}
+
+priv fn build_test_live_bin(include_meters: bool) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push(71u8)
+    b.push(66u8)
+    b.push(1u8)
+    b.push(if include_meters { 15u8 } else { 14u8 })
+    push_u32_le(mut b, 15864u32)
+    push_f32_le(mut b, 7.2)
+    push_f32_le(mut b, 0.14)
+    push_u32_le(mut b, 3u32)
+    push_u32_le(mut b, 5u32)
+    push_f32_le(mut b, 0.18)
+    push_f32_le(mut b, 10.0)
+    push_u32_le(mut b, 48000u32)
+    push_u32_le(mut b, 480u32)
+    push_u32_le(mut b, 0u32)
+    if include_meters {
+        b.push(7u8)
+        b.push(4u8)
+        b.push(2u8)
+        b.push(0u8)
+        for ci in 1i32..8i32 {
+            push_u32_le(mut b, ci.to_u32())
+            let lv: f32 = if ci == 2 { 0.48 } else if ci == 7 { 0.55 } else { 0.0 }
+            push_f32_le(mut b, lv)
+            push_f32_le(mut b, lv)
+            push_f32_le(mut b, 0.0)
+            push_f32_le(mut b, 0.0)
+            push_f32_le(mut b, 0.0)
+        }
+        for mi in 1i32..5i32 {
+            push_u32_le(mut b, mi.to_u32())
+            push_f32_le(mut b, 0.45)
+            push_f32_le(mut b, 0.44)
+        }
+        for pi in 1i32..3i32 {
+            b.push((pi & 0xFF).to_u8())
+            b.push(0u8)
+            b.push(0u8)
+            b.push(0u8)
+            push_f32_le(mut b, 0.0)
+        }
+    } else {
+        b.push(0u8)
+        b.push(0u8)
+        b.push(0u8)
+        b.push(0u8)
+    }
+    b
+}
+
+test "zero-allocation binary live_bin & status_bin decoder matches wire format" {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState { selected_channel_id: 1, cfg }
+    let full_bin = build_test_live_bin(true)
+    let status_bin = build_test_live_bin(false)
+    assert full_bin.len() == 280u64
+    assert status_bin.len() == 48u64
+
+    assert apply_live_bin_bytes(mut s, full_bin)
+    assert s.daemon_online && s.audio_active
+    assert s.stats.pid == 15864u32 && s.stats.active_usb_mics == 3 && s.stats.active_usb_channels == 5
+    assert s.telemetry.sample_rate == 48000 && s.telemetry.buffer_frames == 480 && s.telemetry.xrun_count == 0u32
+    assert s.ch_meters.len() == 7 && giga_core.abs_f32(s.ch_meters[1].post_peak_l - 0.48) < 1.0e-4
+    assert s.mix_meters.len() == 4 && giga_core.abs_f32(s.mix_meters[0].peak_l - 0.45) < 1.0e-4
+    assert s.pad_states.len() == 2
+
+    // Second decode on identical binary frame: ZERO heap allocations + changed=false!
+    assert !parse_live_bin_zero_alloc(mut s, full_bin)
+    // Status-only 48-byte frame (minimized/Settings): ZERO heap allocations, preserves existing meter arrays!
+    assert !parse_live_bin_zero_alloc(mut s, status_bin)
+    assert s.ch_meters.len() == 7
+}
+
+pub fn bench_gigaui_live_bin_parse(mut b: std.perf.Bencher) -> u64 {
+    let full_bin = build_test_live_bin(true)
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState { selected_channel_id: 1, cfg, daemon_online: true }
+    let _ = apply_live_bin_bytes(mut s, full_bin)
+    let acc: u64 = 0
+    while b.step() {
+        let changed = apply_live_bin_bytes(mut s, full_bin)
+        acc = acc.wrapping_add(if changed { 1u64 } else { 0u64 })
+    }
+    acc
+}
+
+test "zero-allocation streaming live_snapshot JSON parser matches exact daemon payload" {
+    let payload = "{\"ok\":true,\"code\":0,\"message\":\"GIGA-BLOOD v3.5\",\"stats\":{\"pid\":15864,\"memory_mb\":21.8,\"cpu_percent\":0.22,\"engine_loaded\":true,\"usb_driver_ok\":true,\"active_usb_mics\":3,\"active_usb_channels\":5},\"telemetry\":{\"is_running\":true,\"cpu_load_percent\":0.22,\"audio_latency_ms\":10.0,\"xrun_count\":0,\"sample_rate\":48000,\"buffer_frames\":480},\"channel_meters\":[{\"channel_id\":1,\"post_peak_l\":0.0,\"post_peak_r\":0.0},{\"channel_id\":2,\"post_peak_l\":0.48,\"post_peak_r\":0.44},{\"channel_id\":7,\"post_peak_l\":0.55,\"post_peak_r\":0.55}],\"mix_meters\":[{\"mix_id\":1,\"peak_l\":0.48,\"peak_r\":0.44},{\"mix_id\":2,\"peak_l\":0.55,\"peak_r\":0.55}],\"pad_states\":[{\"pad_id\":1,\"is_playing\":false,\"progress\":0.0}]}"
+    let raw: [u8] = payload
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState { selected_channel_id: 1, cfg }
+    // Warmup populates ch_meters / mix_meters / pad_states Vec capacity once
+    assert apply_live_snapshot_bytes(mut s, raw)
+    assert s.daemon_online
+    assert s.stats.pid == 15864u32
+    assert s.stats.active_usb_mics == 3 && s.stats.active_usb_channels == 5
+    assert s.telemetry.sample_rate == 48000 && s.telemetry.xrun_count == 0u32
+    assert s.ch_meters.len() == 3 && giga_core.abs_f32(s.ch_meters[1].post_peak_l - 0.48) < 1.0e-4
+    assert s.mix_meters.len() == 2 && giga_core.abs_f32(s.mix_meters[0].peak_l - 0.48) < 1.0e-4
+    // Second parse on unchanged payload: ZERO heap allocations + returns changed=false!
+    assert !parse_snapshot_zero_alloc(mut s, raw)
+}
+
+pub fn bench_gigaui_draw_mixer_frame(mut b: std.perf.Bencher) -> u64 {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState { selected_channel_id: 1, cfg, daemon_online: true }
+    let w = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+    let shell = ui.FakeShell {}
+    let acc: u64 = 0
+    while b.step() {
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        acc = acc.wrapping_add(w.slab.shown.presented.len())
+    }
+    acc
+}
+
+pub fn bench_gigaui_active_meter_frame(mut b: std.perf.Bencher) -> u64 {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState {
+        selected_channel_id: 1,
+        cfg,
+        daemon_online: true,
+        ch_meters: [
+            giga_model.ChannelMeterInfo { channel_id: 1 },
+            giga_model.ChannelMeterInfo { channel_id: 2, post_peak_l: 0.42, post_peak_r: 0.39 },
+            giga_model.ChannelMeterInfo { channel_id: 3 },
+            giga_model.ChannelMeterInfo { channel_id: 4 },
+            giga_model.ChannelMeterInfo { channel_id: 5 },
+            giga_model.ChannelMeterInfo { channel_id: 6 },
+            giga_model.ChannelMeterInfo { channel_id: 7, post_peak_l: 0.55, post_peak_r: 0.55 },
+        ],
+        mix_meters: [
+            giga_model.MixMeterInfo { mix_id: 1, peak_l: 0.40, peak_r: 0.38 },
+            giga_model.MixMeterInfo { mix_id: 2, peak_l: 0.52, peak_r: 0.52 },
+            giga_model.MixMeterInfo { mix_id: 3, peak_l: 0.45, peak_r: 0.44 },
+            giga_model.MixMeterInfo { mix_id: 4, peak_l: 0.55, peak_r: 0.55 },
+        ],
+    }
+    let w = ui.Scene.open<Msg>(768, 1400.0, 820.0)
+    w.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let _ = w.step_outline_with(s, mut shell, ui.OutlineText {}, draw)
+    let tick: u64 = 0
+    let acc: u64 = 0
+    while b.step() {
+        tick = tick.wrapping_add(1u64)
+        let lv: f32 = if (tick & 1u64) == 0u64 { 0.45 } else { 0.62 }
+        s.ch_meters[1] = giga_model.ChannelMeterInfo { channel_id: 2, post_peak_l: lv, post_peak_r: lv }
+        s.mix_meters[0] = giga_model.MixMeterInfo { mix_id: 1, peak_l: lv, peak_r: lv }
+        w.invalidate()
+        let _ = w.step_outline_with(s, mut shell, ui.OutlineText {}, draw)
+        acc = acc.wrapping_add(w.slab.shown.presented.len())
+    }
+    acc
+}
+
+pub fn bench_gigaui_live_snapshot_parse(mut b: std.perf.Bencher) -> u64 {
+    let payload = "{\"ok\":true,\"code\":0,\"message\":\"GIGA-BLOOD v3.5\",\"stats\":{\"pid\":15864,\"memory_mb\":21.8,\"cpu_percent\":0.22,\"engine_loaded\":true,\"usb_driver_ok\":true,\"active_usb_mics\":3,\"active_usb_channels\":5},\"telemetry\":{\"is_running\":true,\"cpu_load_percent\":0.22,\"audio_latency_ms\":10.0,\"xrun_count\":0,\"sample_rate\":48000,\"buffer_frames\":480},\"channel_meters\":[{\"channel_id\":1,\"post_peak_l\":0.0,\"post_peak_r\":0.0},{\"channel_id\":2,\"post_peak_l\":0.48,\"post_peak_r\":0.44},{\"channel_id\":3,\"post_peak_l\":0.0,\"post_peak_r\":0.0},{\"channel_id\":4,\"post_peak_l\":0.12,\"post_peak_r\":0.11},{\"channel_id\":5,\"post_peak_l\":0.0,\"post_peak_r\":0.0},{\"channel_id\":6,\"post_peak_l\":0.0,\"post_peak_r\":0.0},{\"channel_id\":7,\"post_peak_l\":0.55,\"post_peak_r\":0.55}],\"mix_meters\":[{\"mix_id\":1,\"peak_l\":0.48,\"peak_r\":0.44},{\"mix_id\":2,\"peak_l\":0.55,\"peak_r\":0.55},{\"mix_id\":3,\"peak_l\":0.42,\"peak_r\":0.40},{\"mix_id\":4,\"peak_l\":0.55,\"peak_r\":0.55}],\"pad_states\":[{\"pad_id\":1,\"is_playing\":false,\"progress\":0.0},{\"pad_id\":2,\"is_playing\":false,\"progress\":0.0}]}"
+    let raw_bytes = std.bytes.of_str(payload)
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState { selected_channel_id: 1, cfg, daemon_online: true }
+    let acc: u64 = 0
+    while b.step() {
+        let changed = apply_live_snapshot_bytes(mut s, raw_bytes)
+        acc = acc.wrapping_add(if changed { 1u64 } else { 0u64 })
+    }
+    acc
+}
+
+test "LiveBox GPU VU meter patching updates Mixer quads with zero heap allocations" {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState {
+        selected_channel_id: 1,
+        cfg,
+        daemon_online: true,
+        ch_meters: [
+            giga_model.ChannelMeterInfo { channel_id: 1 },
+            giga_model.ChannelMeterInfo { channel_id: 2, post_peak_l: 0.65, post_peak_r: 0.60 },
+        ],
+        mix_meters: [
+            giga_model.MixMeterInfo { mix_id: 1, peak_l: 0.65, peak_r: 0.60 },
+        ],
+    }
+    let w = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert sh.core.fb.is_live_valid()
+    let before = std.perf.heap_allocs()
+    assert apply_live_vu_meters(s, 1400.0, 820.0, mut sh.core.fb)
+    assert std.perf.heap_allocs() == before
+}
+
+pub fn bench_gigaui_live_vu_patch(mut b: std.perf.Bencher) -> u64 {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState {
+        selected_channel_id: 1,
+        cfg,
+        daemon_online: true,
+        ch_meters: [
+            giga_model.ChannelMeterInfo { channel_id: 1 },
+            giga_model.ChannelMeterInfo { channel_id: 2, post_peak_l: 0.42, post_peak_r: 0.39 },
+            giga_model.ChannelMeterInfo { channel_id: 3 },
+            giga_model.ChannelMeterInfo { channel_id: 4 },
+            giga_model.ChannelMeterInfo { channel_id: 5 },
+            giga_model.ChannelMeterInfo { channel_id: 6 },
+            giga_model.ChannelMeterInfo { channel_id: 7, post_peak_l: 0.55, post_peak_r: 0.55 },
+        ],
+        mix_meters: [
+            giga_model.MixMeterInfo { mix_id: 1, peak_l: 0.40, peak_r: 0.38 },
+            giga_model.MixMeterInfo { mix_id: 2, peak_l: 0.52, peak_r: 0.52 },
+            giga_model.MixMeterInfo { mix_id: 3, peak_l: 0.45, peak_r: 0.44 },
+            giga_model.MixMeterInfo { mix_id: 4, peak_l: 0.55, peak_r: 0.55 },
+        ],
+    }
+    let w = ui.Scene.open<Msg>(1024, 1400.0, 820.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let tick: u64 = 0
+    let acc: u64 = 0
+    while b.step() {
+        tick = tick.wrapping_add(1u64)
+        let lv: f32 = if (tick & 1u64) == 0u64 { 0.45 } else { 0.82 }
+        s.ch_meters[1] = giga_model.ChannelMeterInfo { channel_id: 2, post_peak_l: lv, post_peak_r: lv }
+        s.mix_meters[0] = giga_model.MixMeterInfo { mix_id: 1, peak_l: lv, peak_r: lv }
+        let ok = apply_live_vu_meters(s, 1400.0, 820.0, mut sh.core.fb)
+        acc = acc.wrapping_add(if ok { 1u64 } else { 0u64 })
+    }
+    acc
+}
+
+pub fn bench_gigaui_popout_memo_frame(mut b: std.perf.Bencher) -> u64 {
+    let cfg = giga_model.create_default_config("{spk}", "{mic}")
+    let s = AppState {
+        selected_channel_id: 1,
+        sb_editing_pad_id: 1,
+        sb_popout_open: true,
+        cfg,
+        daemon_online: true,
+    }
+    let w = ui.Scene.open<Msg>(256, 480.0, 820.0)
+    w.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let _ = w.step_outline_with(s, mut shell, ui.OutlineText {}, draw_pad_popout_window)
+    let acc: u64 = 0
+    while b.step() {
+        w.invalidate()
+        let _ = w.step_outline_with(s, mut shell, ui.OutlineText {}, draw_pad_popout_window)
+        acc = acc.wrapping_add(w.slab.shown.presented.len())
+    }
+    acc
+}
+
+test "zero-allocation binary control IPC encoders produce exact compact wire frames" {
+    let before = std.perf.heap_allocs()
+    let v = encode_bin_vol_frame(86u8, 7, 0.75, true)
+    let c = encode_bin_cell_frame(2, 1, 0.80, true, false)
+    let p = encode_bin_pad_frame(84u8, 3)
+    assert std.perf.heap_allocs() == before
+    assert v[0] == 86u8 && std.bytes.load_i32_le(v, 1u64) == 7 && v[9] == 1u8
+    assert giga_core.abs_f32(std.f32.from_bits(std.bytes.load_u32_le(v, 5u64)) - 0.75) < 1.0e-5
+    assert c[0] == 67u8 && std.bytes.load_i32_le(c, 1u64) == 2 && std.bytes.load_i32_le(c, 5u64) == 1 && c[13] == 1u8 && c[14] == 0u8
+    assert giga_core.abs_f32(std.f32.from_bits(std.bytes.load_u32_le(c, 9u64)) - 0.80) < 1.0e-5
+    assert p[0] == 84u8 && std.bytes.load_i32_le(p, 1u64) == 3
+}

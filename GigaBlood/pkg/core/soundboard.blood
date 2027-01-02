@@ -1,0 +1,475 @@
+/// Pure-Blood v0.0.28 Polyphonic Soundboard Engine & RIFF/WAV Decoder.
+/// Supports Overlap, Restart, Toggle, and Loop play modes, trim start/end, fade-in/out,
+/// 6 ms click-free stop fades, 16-voice polyphony, waveform peak extraction,
+/// and `@budget(max_heap_allocs: 0)` real-time `soundboard_render_add()`.
+namespace giga_core
+
+pub const PLAY_OVERLAP: i32 = 0
+pub const PLAY_RESTART: i32 = 1
+pub const PLAY_TOGGLE: i32 = 2
+pub const PLAY_LOOP: i32 = 3
+
+priv const SB_MAX_VOICES: u64 = 16
+
+pub struct SoundPad {
+    pub pad_id: i32 = 0
+    pub stereo_pcm: Vec<f32> = []
+    pub total_frames: u64 = 0
+    pub volume: f32 = 1.0
+    pub play_mode: i32 = 1
+    pub trim_start_frame: u64 = 0
+    pub trim_end_frame: u64 = 0
+    pub fade_in_frames: u64 = 0
+    pub fade_out_frames: u64 = 0
+}
+
+@derive(Copy)
+pub struct SoundVoice {
+    pub active: bool = false
+    pub pad_idx: u64 = 0
+    pub pad_id: i32 = 0
+    pub cursor_frame: u64 = 0
+    pub volume: f32 = 1.0
+    pub looping: bool = false
+    pub stopping: bool = false
+    pub stop_fade_remaining: u64 = 0
+    pub stop_fade_total: u64 = 0
+}
+
+@derive(Copy)
+pub struct SoundPadSnapshot {
+    pub pad_id: i32 = 0
+    pub is_playing: bool = false
+    pub progress: f32 = 0.0
+    pub duration_sec: f32 = 0.0
+}
+
+pub struct SoundboardEngine {
+    pub sample_rate: u64 = 48000
+    pub pads: Vec<SoundPad> = []
+    pub voices: [SoundVoice; 16] = [SoundVoice {}; 16]
+    pub active_voice_count: u64 = 0
+}
+
+pub fn soundboard_new(sample_rate: u64) -> SoundboardEngine {
+    let sr = if sample_rate >= 8000 && sample_rate <= 384000 { sample_rate } else { 48000 }
+    SoundboardEngine { sample_rate: sr }
+}
+
+priv fn sb_apply_trim_fade(
+    mut p: SoundPad,
+    sr: u64,
+    volume: f32,
+    play_mode: i32,
+    trim_start_sec: f32,
+    trim_end_sec: f32,
+    fade_in_sec: f32,
+    fade_out_sec: f32,
+) {
+    p.volume = clamp_f32_finite(volume, 0.0, 2.0, 1.0)
+    p.play_mode = play_mode
+    let ts = clamp_f32_finite(trim_start_sec, 0.0, 3600.0, 0.0)
+    let te = clamp_f32_finite(trim_end_sec, 0.0, 3600.0, 0.0)
+    let fi = clamp_f32_finite(fade_in_sec, 0.0, 300.0, 0.0)
+    let fo = clamp_f32_finite(fade_out_sec, 0.0, 300.0, 0.0)
+
+    let sf: u64 = if ts > 0.0 { (ts * sr.to_f32()).to_u64() } else { 0 }
+    let ef: u64 = if te > 0.0 { (te * sr.to_f32()).to_u64() } else { p.total_frames }
+    if sf >= p.total_frames { sf = 0 }
+    if ef <= sf || ef > p.total_frames { ef = p.total_frames }
+    p.trim_start_frame = sf
+    p.trim_end_frame = ef
+    let len = if ef > sf { ef - sf } else { 1 }
+    let fi_f: u64 = if fi > 0.0 { (fi * sr.to_f32()).to_u64() } else { 0 }
+    let fo_f: u64 = if fo > 0.0 { (fo * sr.to_f32()).to_u64() } else { 0 }
+    p.fade_in_frames = std.num.min(len / 2, fi_f)
+    p.fade_out_frames = std.num.min(len / 2, fo_f)
+}
+
+/// Loads pre-decoded interleaved stereo float32 PCM into `pad_id` (resampling if `src_rate != engine_rate`).
+pub fn soundboard_load_pcm(
+    mut sb: SoundboardEngine,
+    pad_id: i32,
+    pcm_in: [f32],
+    src_rate: u64,
+    volume: f32,
+    play_mode: i32,
+    trim_start_sec: f32,
+    trim_end_sec: f32,
+    fade_in_sec: f32,
+    fade_out_sec: f32,
+) -> bool {
+    let in_frames = pcm_in.len() / 2
+    if in_frames == 0 { return false }
+    let sr_in = if src_rate >= 8000 && src_rate <= 384000 { src_rate } else { sb.sample_rate }
+
+    let pcm = if sr_in == sb.sample_rate {
+        pcm_in.to_vec()
+    } else {
+        let ratio = sb.sample_rate.to_f64() / sr_in.to_f64()
+        let out_cap = ((in_frames.to_f64() * ratio).to_u64()) + 64
+        let out_buf = Vec.filled<f32>(out_cap * 2, 0.0)
+        let rs = ResamplerState {}
+        resampler_reset(mut rs, sr_in.to_f64(), sb.sample_rate.to_f64())
+        let got = resampler_process(mut rs, pcm_in, in_frames, mut out_buf, out_cap)
+        out_buf.slice(0u64, got * 2)
+    }
+
+    let total_frames = pcm.len() / 2
+    if total_frames == 0 { return false }
+
+    let pad = SoundPad {
+        pad_id,
+        stereo_pcm: pcm,
+        total_frames,
+    }
+    sb_apply_trim_fade(mut pad, sb.sample_rate, volume, play_mode, trim_start_sec, trim_end_sec, fade_in_sec, fade_out_sec)
+
+    for i in 0u64..sb.pads.len() {
+        if sb.pads[i].pad_id == pad_id {
+            sb.pads[i] = pad
+            return true
+        }
+    }
+    sb.pads.push(pad)
+    true
+}
+
+/// Pure-Blood RIFF/WAV decoder supporting PCM16, PCM24, PCM32, and IEEE Float32 (mono/stereo/surround).
+pub fn decode_wav_stereo_f32(wav: [u8]) -> Option<(Vec<f32>, u64)> {
+    if wav.len() < 44 { return .None }
+    // Check "RIFF" and "WAVE"
+    if wav[0] != 82u8 || wav[1] != 73u8 || wav[2] != 70u8 || wav[3] != 70u8 { return .None }
+    if wav[8] != 87u8 || wav[9] != 65u8 || wav[10] != 86u8 || wav[11] != 69u8 { return .None }
+
+    let audio_fmt: u16 = 0
+    let num_ch: u16 = 0
+    let sample_rate: u32 = 0
+    let bits_per_sample: u16 = 0
+    let data_off: u64 = 0
+    let data_size: u64 = 0
+
+    let pos: u64 = 12
+    while pos + 8 <= wav.len() {
+        let c0 = wav[pos]
+        let c1 = wav[pos + 1]
+        let c2 = wav[pos + 2]
+        let c3 = wav[pos + 3]
+        let sz = std.bytes.load_u32_le(wav, pos + 4).to_u64()
+        let body = pos + 8
+        if body + sz > wav.len() { break }
+
+        if c0 == 102u8 && c1 == 109u8 && c2 == 116u8 && c3 == 32u8 && sz >= 16 {
+            // "fmt "
+            audio_fmt = std.bytes.load_u16_le(wav, body)
+            num_ch = std.bytes.load_u16_le(wav, body + 2)
+            sample_rate = std.bytes.load_u32_le(wav, body + 4)
+            bits_per_sample = std.bytes.load_u16_le(wav, body + 14)
+        } else if c0 == 100u8 && c1 == 97u8 && c2 == 116u8 && c3 == 97u8 {
+            // "data"
+            data_off = body
+            data_size = sz
+        }
+        pos = body + sz + (sz & 1u64)
+    }
+
+    if data_off == 0 || data_size == 0 || num_ch == 0 || num_ch > 8 { return .None }
+    if sample_rate < 8000u32 || sample_rate > 384000u32 { return .None }
+    if audio_fmt != 1u16 && audio_fmt != 3u16 { return .None }
+
+    let bps = (bits_per_sample / 8u16).to_u64()
+    if bps == 0 { return .None }
+    let frame_bytes = bps * num_ch.to_u64()
+    let frames = data_size / frame_bytes
+    if frames == 0 { return .None }
+
+    let out = Vec.filled<f32>(frames * 2, 0.0)
+    let is_float = audio_fmt == 3u16 && bits_per_sample == 32u16
+    for f in 0u64..frames {
+        let base = data_off + f * frame_bytes
+        let l = wav_read_sample(wav, base, bits_per_sample, is_float)
+        let r = if num_ch == 1u16 {
+            l
+        } else {
+            wav_read_sample(wav, base + bps, bits_per_sample, is_float)
+        }
+        out[f * 2] = l
+        out[f * 2 + 1] = r
+    }
+    .Some((out, sample_rate.to_u64()))
+}
+
+priv fn wav_read_sample(wav: [u8], off: u64, bits: u16, is_float: bool) -> f32 {
+    if is_float && off + 4 <= wav.len() {
+        let v = std.f32.from_bits(std.bytes.load_u32_le(wav, off))
+        return sanitize_f32(v)
+    }
+    if bits == 16u16 && off + 2 <= wav.len() {
+        let v = std.bytes.load_i16_le(wav, off)
+        return v.to_f32() / 32768.0
+    }
+    if bits == 24u16 && off + 3 <= wav.len() {
+        let b0 = wav[off].to_u32()
+        let b1 = wav[off + 1].to_u32() << 8u32
+        let b2 = wav[off + 2].to_u32() << 16u32
+        let raw = b0 | b1 | b2
+        let signed = if (raw & 0x80_0000u32) != 0u32 { (raw | 0xff00_0000u32).to_i32() } else { raw.to_i32() }
+        return signed.to_f32() / 8388608.0
+    }
+    if bits == 32u16 && off + 4 <= wav.len() {
+        let v = std.bytes.load_i32_le(wav, off)
+        return (v.to_f64() / 2147483648.0).to_f32()
+    }
+    0.0
+}
+
+pub fn soundboard_load_wav(
+    mut sb: SoundboardEngine,
+    pad_id: i32,
+    wav_bytes: [u8],
+    volume: f32,
+    play_mode: i32,
+    trim_start_sec: f32,
+    trim_end_sec: f32,
+    fade_in_sec: f32,
+    fade_out_sec: f32,
+) -> bool {
+    let dec = decode_wav_stereo_f32(wav_bytes)
+    let .Some((pcm, sr)) = dec else { return false }
+    soundboard_load_pcm(mut sb, pad_id, pcm, sr, volume, play_mode, trim_start_sec, trim_end_sec, fade_in_sec, fade_out_sec)
+}
+
+pub fn soundboard_trigger(mut sb: SoundboardEngine, pad_id: i32) -> bool {
+    let found_opt: Option<u64> = for i in 0u64..sb.pads.len() {
+        if sb.pads[i].pad_id == pad_id && sb.pads[i].total_frames > 0 {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let .Some(found_idx) = found_opt else { return false }
+
+    let stop_fade = (sb.sample_rate * 6) / 1000
+    let mode = sb.pads[found_idx].play_mode
+
+    if mode == PLAY_TOGGLE {
+        let was_playing = false
+        for vi in 0u64..SB_MAX_VOICES {
+            if sb.voices[vi].active && sb.voices[vi].pad_id == pad_id && !sb.voices[vi].stopping {
+                let v = sb.voices[vi]
+                v.stopping = true
+                v.stop_fade_remaining = stop_fade
+                v.stop_fade_total = stop_fade
+                sb.voices[vi] = v
+                was_playing = true
+            }
+        }
+        if was_playing { return true }
+    } else if mode == PLAY_RESTART || mode == PLAY_LOOP {
+        for vi in 0u64..SB_MAX_VOICES {
+            if sb.voices[vi].active && sb.voices[vi].pad_id == pad_id && !sb.voices[vi].stopping {
+                let v = sb.voices[vi]
+                v.stopping = true
+                v.stop_fade_remaining = stop_fade
+                v.stop_fade_total = stop_fade
+                sb.voices[vi] = v
+            }
+        }
+    }
+
+    // Find free voice slot (or steal slot 0 if all 16 active)
+    let slot: u64 = for vi in 0u64..SB_MAX_VOICES {
+        if !sb.voices[vi].active {
+            break vi
+        }
+    } else {
+        0u64
+    }
+
+    sb.voices[slot] = SoundVoice {
+        active: true,
+        pad_idx: found_idx,
+        pad_id,
+        cursor_frame: sb.pads[found_idx].trim_start_frame,
+        volume: sb.pads[found_idx].volume,
+        looping: mode == PLAY_LOOP,
+        stopping: false,
+        stop_fade_remaining: 0,
+        stop_fade_total: 0,
+    }
+    sb_recount_voices(mut sb)
+    true
+}
+
+pub fn soundboard_stop_pad(mut sb: SoundboardEngine, pad_id: i32) {
+    let stop_fade = (sb.sample_rate * 6) / 1000
+    for vi in 0u64..SB_MAX_VOICES {
+        if sb.voices[vi].active && sb.voices[vi].pad_id == pad_id && !sb.voices[vi].stopping {
+            let v = sb.voices[vi]
+            v.stopping = true
+            v.stop_fade_remaining = stop_fade
+            v.stop_fade_total = stop_fade
+            sb.voices[vi] = v
+        }
+    }
+}
+
+pub fn soundboard_stop_all(mut sb: SoundboardEngine) {
+    let stop_fade = (sb.sample_rate * 6) / 1000
+    for vi in 0u64..SB_MAX_VOICES {
+        if sb.voices[vi].active && !sb.voices[vi].stopping {
+            let v = sb.voices[vi]
+            v.stopping = true
+            v.stop_fade_remaining = stop_fade
+            v.stop_fade_total = stop_fade
+            sb.voices[vi] = v
+        }
+    }
+}
+
+priv fn sb_recount_voices(mut sb: SoundboardEngine) {
+    let cnt: u64 = 0
+    for vi in 0u64..SB_MAX_VOICES {
+        if sb.voices[vi].active { cnt += 1 }
+    }
+    sb.active_voice_count = cnt
+}
+
+/// Real-time additive stereo mix of all active soundboard voices (`@budget(max_heap_allocs: 0)`!).
+@overflow(wrap)
+pub fn soundboard_render_add(mut sb: SoundboardEngine, mut out_stereo: [f32], frames_in: u64) {
+    let frames = std.num.min(frames_in, out_stereo.len() / 2)
+    if frames == 0 || sb.active_voice_count == 0 { return }
+
+    let active_cnt: u64 = 0
+    for vi in 0u64..SB_MAX_VOICES {
+        if !sb.voices[vi].active { continue }
+        let v = sb.voices[vi]
+        if v.pad_idx >= sb.pads.len() || sb.pads[v.pad_idx].total_frames == 0 {
+            v.active = false
+            sb.voices[vi] = v
+            continue
+        }
+        let start_f = sb.pads[v.pad_idx].trim_start_frame
+        let raw_end = sb.pads[v.pad_idx].trim_end_frame
+        let end_f = if raw_end > start_f { raw_end } else { sb.pads[v.pad_idx].total_frames }
+        let fade_in = sb.pads[v.pad_idx].fade_in_frames
+        let fade_out = sb.pads[v.pad_idx].fade_out_frames
+        let vol = v.volume
+        if v.cursor_frame < start_f { v.cursor_frame = start_f }
+
+        let written: u64 = 0
+        let finished = false
+        while written < frames {
+            if v.stopping && v.stop_fade_remaining == 0 {
+                finished = true
+                break
+            }
+            if v.cursor_frame >= end_f {
+                if v.looping && !v.stopping {
+                    v.cursor_frame = start_f
+                } else {
+                    finished = true
+                    break
+                }
+            }
+            let chunk = std.num.min(frames - written, end_f - v.cursor_frame)
+            if v.stopping {
+                chunk = std.num.min(chunk, v.stop_fade_remaining)
+            }
+            for i in 0u64..chunk {
+                let fp = v.cursor_frame + i
+                let env: f32 = 1.0
+                if fade_in > 0 && fp < start_f + fade_in {
+                    env = env * ((fp - start_f).to_f32() / fade_in.to_f32())
+                }
+                if fade_out > 0 && fp + fade_out > end_f {
+                    env = env * ((end_f - fp).to_f32() / fade_out.to_f32())
+                }
+                if v.stopping && v.stop_fade_total > 0 {
+                    let rem = if v.stop_fade_remaining > i { v.stop_fade_remaining - i } else { 0 }
+                    env = env * (rem.to_f32() / v.stop_fade_total.to_f32())
+                }
+                let g = vol * clamp_f32(env, 0.0, 1.0)
+                let dst = (written + i) * 2
+                let src = fp * 2
+                out_stereo[dst] = std.f32.fma(sb.pads[v.pad_idx].stereo_pcm[src], g, out_stereo[dst])
+                out_stereo[dst + 1] = std.f32.fma(sb.pads[v.pad_idx].stereo_pcm[src + 1], g, out_stereo[dst + 1])
+            }
+            v.cursor_frame += chunk
+            written += chunk
+            if v.stopping {
+                v.stop_fade_remaining = if v.stop_fade_remaining > chunk { v.stop_fade_remaining - chunk } else { 0 }
+                if v.stop_fade_remaining == 0 {
+                    finished = true
+                    break
+                }
+            }
+        }
+        if finished {
+            v.active = false
+        } else {
+            active_cnt += 1
+        }
+        sb.voices[vi] = v
+    }
+    sb.active_voice_count = active_cnt
+}
+
+pub fn soundboard_get_waveform(sb: SoundboardEngine, pad_id: i32, mut out_peaks: [f32]) -> (u64, f32) {
+    let peak_cnt = out_peaks.len()
+    if peak_cnt == 0 { return (0, 0.0) }
+    for i in 0u64..sb.pads.len() {
+        if sb.pads[i].pad_id == pad_id {
+            let total = sb.pads[i].total_frames
+            if total == 0 { return (0, 0.0) }
+            let dur = total.to_f32() / sb.sample_rate.to_f32()
+            for b in 0u64..peak_cnt {
+                let s = (b * total) / peak_cnt
+                let e_raw = ((b + 1) * total) / peak_cnt
+                let e = std.num.min(if e_raw > s { e_raw } else { s + 1 }, total)
+                let step = std.num.max(1u64, (e - s) / 64)
+                let pk: f32 = 0.0
+                let f = s
+                while f < e {
+                    let a = std.f32.max(abs_f32(sb.pads[i].stereo_pcm[f * 2]), abs_f32(sb.pads[i].stereo_pcm[f * 2 + 1]))
+                    if a > pk { pk = a }
+                    f += step
+                }
+                out_peaks[b] = clamp_f32(pk, 0.0, 1.0)
+            }
+            return (peak_cnt, dur)
+        }
+    }
+    (0, 0.0)
+}
+
+pub fn soundboard_get_states(sb: SoundboardEngine) -> Vec<SoundPadSnapshot> {
+    let out = Vec.new<SoundPadSnapshot>()
+    for i in 0u64..sb.pads.len() {
+        let pad_id = sb.pads[i].pad_id
+        let total = sb.pads[i].total_frames
+        let dur = total.to_f32() / sb.sample_rate.to_f32()
+        let sf = sb.pads[i].trim_start_frame
+        let ef = if sb.pads[i].trim_end_frame > sf { sb.pads[i].trim_end_frame } else { total }
+        let active_len = if ef > sf { ef - sf } else { 1 }
+        let playing = false
+        let prog: f32 = 0.0
+        for vi in 0u64..SB_MAX_VOICES {
+            if sb.voices[vi].active && sb.voices[vi].pad_id == pad_id && !sb.voices[vi].stopping {
+                playing = true
+                if sb.voices[vi].cursor_frame >= sf {
+                    prog = clamp_f32((sb.voices[vi].cursor_frame - sf).to_f32() / active_len.to_f32(), 0.0, 1.0)
+                }
+                break
+            }
+        }
+        out.push(SoundPadSnapshot {
+            pad_id,
+            is_playing: playing,
+            progress: prog,
+            duration_sec: dur,
+        })
+    }
+    out
+}

@@ -1,0 +1,9 @@
+.blood/
+dist/
+target/
+runtime/
+*.exe
+*.dll
+*.obj
+*.pdb
+*.lib
